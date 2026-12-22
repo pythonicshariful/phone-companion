@@ -494,6 +494,8 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 <p>ফোনে companion app খুলে Start চাপলেই নিজে থেকে connect হয়ে যাবে — কোনো code লাগবে না।</p></div>
 <div class="grid" id="stats"></div>
 <div id="callalert"></div>
+<div class="card"><h3>Permission অবস্থা</h3><div id="perms" class="muted">তথ্য নেই</div></div>
+<div class="card"><div class="tabs" id="tabs"></div><div id="items"></div></div>
 <div class="card"><h3>🎛 Control</h3>
 <div class="ctl-group"><div class="ctl-label">🔊 শব্দ ও রিং</div><div class="btn-row form-row">
 <button onclick="cmd('volume_down')">🔉 Volume −</button>
@@ -554,10 +556,8 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 <h4>🖼 Screenshot ইতিহাস (<span id="shotcount">0</span>)</h4>
 <div id="shotgallery" class="muted">এখনো কোনো screenshot জমা হয়নি।</div></div>
 <div class="card"><h3>অবস্থান (Location)</h3><div id="loc" class="muted">তথ্য নেই</div></div>
-<div class="card"><h3>Permission অবস্থা</h3><div id="perms" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>Command পাঠাও</h3><div id="cmds" class="btn-row"></div>
 <h4>Command history</h4><div id="cmdhist" class="muted">নেই</div></div>
-<div class="card"><div class="tabs" id="tabs"></div><div id="items"></div></div>
 <div class="card"><h3>সেটআপ ও Pairing</h3>
 <p>Zero-setup: companion app-এ Server URL আগে থেকেই বসানো (<b id="srv"></b>) — Start চাপলেই auto-connect ও sync হবে, pairing code লাগবে না।</p>
 <hr><div class="btn-row"><button class="grey" onclick="clearKind()">Synced data মুছো (সব)</button>
