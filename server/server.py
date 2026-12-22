@@ -622,6 +622,13 @@ async function downloadScreenshot(){
   setTimeout(()=>URL.revokeObjectURL(a.href),5000);
  }catch(e){alert('Screenshot নেওয়া যায়নি।');}
 }
+async function deleteOneUpload(id){
+ if(!confirm('এইটা website থেকে মুছে যাবে। ফোনের আসল file থেকে যাবে। নিশ্চিত?'))return;
+ let r=await fetch('/api/delete-uploads',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:[id]})});
+ if(r.ok){markedShots.delete(id);markedFiles.delete(id);}
+ else alert('Delete করা যায়নি।');
+ load();
+}
 let markedShots=new Set();
 function markShot(id,on){if(on)markedShots.add(id);else markedShots.delete(id);}
 async function deleteMarkedShots(){
@@ -633,12 +640,23 @@ async function deleteMarkedShots(){
  else alert('Delete করা যায়নি।');
  load();
 }
+let markedFiles=new Set();
+function markFile(id,on){if(on)markedFiles.add(id);else markedFiles.delete(id);}
+async function deleteMarkedFiles(){
+ let ids=[...markedFiles];
+ if(!ids.length){alert('আগে মুছতে চাওয়া ছবি/file-গুলোতে mark (✓) দাও।');return;}
+ if(!confirm(ids.length+'টা ছবি/file website থেকে মুছে যাবে। ফোনের আসল file থেকে যাবে। নিশ্চিত?'))return;
+ let r=await fetch('/api/delete-uploads',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
+ if(r.ok){let j=await r.json();markedFiles.clear();alert(j.deleted+'টা website থেকে delete হয়েছে। ফোনের আসল file থেকে গেছে।');}
+ else alert('Delete করা যায়নি।');
+ load();
+}
 function renderShots(){
  let shots=(DATA.uploads||[]).filter(r=>(r.name||'').startsWith('screenshot-')||(r.external_id||'').startsWith('screenshot-'));
  document.getElementById('shotcount').textContent=shots.length;
  document.getElementById('shotgallery').innerHTML=shots.length?
   '<div class="gallery">'+shots.map(r=>
-   `<div class="thumb"><label><input type="checkbox" ${markedShots.has(r.id)?'checked':''} onchange="markShot(${r.id},this.checked)"> mark করো</label><a class="imglink" href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm" title="${esc(r.name)}">${esc(r.name)}</div><div class="meta">${fmt(r.created_at)} · ${kb(r.size_bytes)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a></div>`).join('')+'</div>'
+   `<div class="thumb"><label><input type="checkbox" ${markedShots.has(r.id)?'checked':''} onchange="markShot(${r.id},this.checked)"> mark করো</label><a class="imglink" href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm" title="${esc(r.name)}">${esc(r.name)}</div><div class="meta">${fmt(r.created_at)} · ${kb(r.size_bytes)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a><button class="red" onclick="deleteOneUpload(${r.id})">🗑 Delete</button></div>`).join('')+'</div>'
   :'এখনো কোনো screenshot জমা হয়নি।';
 }
 function battSvg(bh){
@@ -684,13 +702,15 @@ function render(){let d=DATA.device;
   let imgs=ups.filter(r=>(r.mime_type||'').startsWith('image/'));
   let others=ups.filter(r=>!(r.mime_type||'').startsWith('image/'));
   let h='';
+  h+='<p class="muted">যেগুলো মুছতে চাও checkbox-এ mark করে delete করো — শুধু website-এর copy মুছবে, ফোনের আসল ছবি/file থেকে যাবে। ফোন থেকে মুছতে নিচের তালিকার "🗑 ফোন থেকে মুছো" button ব্যবহার করো।</p>';
+  h+='<div class="btn-row"><button class="red" onclick="deleteMarkedFiles()">🗑 নির্বাচিত delete করো</button></div>';
   h+='<h4>🖼 ছবি preview ('+imgs.length+')</h4>';
   h+=imgs.length?'<div class="gallery">'+imgs.map(r=>
-   `<div class="thumb"><a class="imglink" href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm" title="${esc(r.name)}">${esc(r.name)}</div><div class="meta">${kb(r.size_bytes)} · ${fmt(r.created_at)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a></div>`).join('')+'</div>'
+   `<div class="thumb"><label><input type="checkbox" ${markedFiles.has(r.id)?'checked':''} onchange="markFile(${r.id},this.checked)"> mark করো</label><a class="imglink" href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm" title="${esc(r.name)}">${esc(r.name)}</div><div class="meta">${kb(r.size_bytes)} · ${fmt(r.created_at)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a><button class="red" onclick="deleteOneUpload(${r.id})">🗑 Delete</button></div>`).join('')+'</div>'
    :'<p class="muted">এখনো ছবি upload হয়নি — ফোনে app Start/Sync করলে সর্বশেষ ছবি এখানে preview সহ আসবে।</p>';
   h+='<h4>📄 অন্য file ('+others.length+')</h4>';
-  h+=others.length?'<div class="table-wrap"><table><tr><th>নাম</th><th>বিবরণ</th><th>সময়</th><th></th></tr>'+
-   others.map(r=>`<tr><td>${esc(r.name)}${(r.mime_type||'').startsWith('audio/')?'<br><audio controls src="/api/file/'+r.id+'?inline=1"></audio>':''}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a></td></tr>`).join('')+'</table></div>'
+  h+=others.length?'<div class="table-wrap"><table><tr><th>mark</th><th>নাম</th><th>বিবরণ</th><th>সময়</th><th></th></tr>'+
+   others.map(r=>`<tr><td><input type="checkbox" ${markedFiles.has(r.id)?'checked':''} onchange="markFile(${r.id},this.checked)"></td><td>${esc(r.name)}${(r.mime_type||'').startsWith('audio/')?'<br><audio controls src="/api/file/'+r.id+'?inline=1"></audio>':''}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a> <button class="red" onclick="deleteOneUpload(${r.id})">🗑 Delete</button></td></tr>`).join('')+'</table></div>'
    :'<p class="muted">অন্য file এখনো আসেনি।</p>';
   let meta=DATA.items.file||[];
   if(meta.length){
