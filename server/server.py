@@ -18,12 +18,17 @@ PORT = int(os.environ.get("PORT", "8766"))
 LOCK = threading.RLock()
 PAIR_ATTEMPTS = {}  # ip -> [timestamps]
 SCREEN = {"data": None, "mime": "image/jpeg", "at": 0, "device_id": None}  # latest live frame only
-KINDS = {"notification", "file", "sms", "call", "contact", "event"}
+KINDS = {"notification", "file", "sms", "call", "contact", "event", "usage"}
 COMMANDS = {"ring","lock","locate","screenshot",
-            "sync_notifications","sync_files","sync_messages","sync_contacts"}
+            "sync_notifications","sync_files","sync_messages","sync_contacts","sync_usage",
+            "volume_set","volume_up","volume_down","ringer_mode","torch","vibrate",
+            "alarm_play","alarm_stop","send_sms","make_call","push_notification",
+            "open_app","open_url","wifi","bluetooth","airplane","brightness",
+            "delete_file","send_file","camera_photo","mic_record","reject_call"}
 ALIASES = {"pairDevice":"pairdevice","reportStatus":"reportstatus","reportItems":"reportitems",
            "reportLocation":"reportlocation","reportScreenFrame":"reportscreenframe",
-           "uploadPhoneFile":"uploadphonefile","pollCommands":"pollcommands","ackCommand":"ackcommand"}
+           "uploadPhoneFile":"uploadphonefile","pollCommands":"pollcommands","ackCommand":"ackcommand",
+           "downloadToFile":"downloadtofile"}
 
 def now(): return int(time.time())
 def sha(s): return hashlib.sha256(s.encode()).hexdigest()
@@ -55,7 +60,25 @@ def init_db():
         CREATE TABLE IF NOT EXISTS uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,
           device_id INTEGER, name TEXT, mime_type TEXT, path TEXT, size_bytes INTEGER,
           external_id TEXT, created_at INTEGER);
+        CREATE TABLE IF NOT EXISTS location_history(id INTEGER PRIMARY KEY AUTOINCREMENT,
+          device_id INTEGER, lat REAL, lon REAL, accuracy REAL, created_at INTEGER);
+        CREATE TABLE IF NOT EXISTS battery_history(id INTEGER PRIMARY KEY AUTOINCREMENT,
+          device_id INTEGER, battery INTEGER, charging INTEGER, created_at INTEGER);
+        CREATE TABLE IF NOT EXISTS tophone(id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT, mime_type TEXT, path TEXT, size_bytes INTEGER,
+          created_at INTEGER, downloaded_at INTEGER);
         """)
+        # migrations for existing DBs
+        dev_cols = {r[1] for r in c.execute("PRAGMA table_info(devices)")}
+        for col, typ in [("wifi_ssid","TEXT"),("data_used_mb","REAL"),("signal_dbm","INTEGER"),
+                         ("now_playing","TEXT"),("clipboard","TEXT"),("battery_temp","REAL"),
+                         ("ram_used_mb","INTEGER"),("ram_total_mb","INTEGER"),
+                         ("call_state","TEXT"),("call_number","TEXT")]:
+            if col not in dev_cols:
+                c.execute(f"ALTER TABLE devices ADD COLUMN {col} {typ}")
+        cmd_cols = {r[1] for r in c.execute("PRAGMA table_info(commands)")}
+        if "args" not in cmd_cols:
+            c.execute("ALTER TABLE commands ADD COLUMN args TEXT DEFAULT '{}'")
         try:
             c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uploads_external "
                       "ON uploads(external_id) WHERE external_id IS NOT NULL")
@@ -167,6 +190,7 @@ def act_autopair(args, ip):
                 except Exception: pass
             c.execute("DELETE FROM uploads WHERE device_id=?", (old["id"],))
         SCREEN.update({"data": None, "at": 0, "device_id": None})
+        c.execute("DELETE FROM location_history"); c.execute("DELETE FROM battery_history")
         c.execute("DELETE FROM devices")
         token = secrets.token_hex(24)
         cur = c.execute("""INSERT INTO devices(name,model,android_version,app_version,token_hash,last_seen,created_at)
@@ -185,6 +209,28 @@ def act_reportstatus(args):
         def num(k, cast):
             try: return cast(args[k]) if args.get(k) is not None else None
             except Exception: return None
+        extra = {}
+        for k, cast, col in [("wifiSsid",str,"wifi_ssid"),("dataUsedMb",float,"data_used_mb"),
+                             ("signalDbm",int,"signal_dbm"),("nowPlaying",str,"now_playing"),
+                             ("clipboard",str,"clipboard"),("batteryTempC",float,"battery_temp"),
+                             ("ramUsedMb",int,"ram_used_mb"),("ramTotalMb",int,"ram_total_mb"),
+                             ("callState",str,"call_state"),("callNumber",str,"call_number")]:
+            if args.get(k) is not None:
+                try: extra[col] = cast(args[k]) if cast is not str else str(args[k])[:500]
+                except Exception: pass
+        if extra:
+            c.execute("UPDATE devices SET " + ",".join(f"{k}=?" for k in extra) +
+                      " WHERE id=?", list(extra.values()) + [d["id"]])
+        batt = num("batteryPercent", int)
+        if batt is not None:
+            last = c.execute("SELECT battery,created_at FROM battery_history WHERE device_id=? ORDER BY id DESC LIMIT 1",
+                             (d["id"],)).fetchone()
+            if not last or last["battery"] != batt or now() - last["created_at"] >= 300:
+                c.execute("INSERT INTO battery_history(device_id,battery,charging,created_at) VALUES(?,?,?,?)",
+                          (d["id"], batt, 1 if args.get("charging") else 0, now()))
+                c.execute("""DELETE FROM battery_history WHERE device_id=? AND id NOT IN
+                             (SELECT id FROM battery_history WHERE device_id=? ORDER BY id DESC LIMIT 2000)""",
+                          (d["id"], d["id"]))
         c.execute("""UPDATE devices SET battery=COALESCE(?,battery), charging=COALESCE(?,charging),
           storage_used=COALESCE(?,storage_used), storage_total=COALESCE(?,storage_total),
           network=COALESCE(?,network), android_version=COALESCE(NULLIF(?,'') ,android_version),
@@ -208,8 +254,12 @@ def act_reportitems(args):
             if not isinstance(it, dict) or not str(it.get("title") or "").strip():
                 skip += 1; continue
             ext = str(it["externalId"])[:200] if it.get("externalId") else None
-            cur = c.execute("""INSERT OR IGNORE INTO items(device_id,kind,external_id,title,subtitle,body,mime_type,size_bytes,item_at,created_at)
-                               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            cur = c.execute("""INSERT INTO items(device_id,kind,external_id,title,subtitle,body,mime_type,size_bytes,item_at,created_at)
+                               VALUES(?,?,?,?,?,?,?,?,?,?)
+                               ON CONFLICT(kind,external_id) DO UPDATE SET
+                                 title=excluded.title,subtitle=excluded.subtitle,body=excluded.body,
+                                 mime_type=excluded.mime_type,size_bytes=excluded.size_bytes,
+                                 item_at=excluded.item_at,created_at=excluded.created_at""",
                 (d["id"], kind, ext, str(it["title"])[:300], str(it.get("subtitle") or "")[:300],
                  str(it.get("body") or "")[:4000], str(it.get("mimeType") or "")[:120],
                  it.get("sizeBytes") if isinstance(it.get("sizeBytes"), int) else None,
@@ -232,6 +282,14 @@ def act_reportlocation(args):
         if not d: return 401, {"error": "Device token mismatch."}
         c.execute("UPDATE devices SET lat=?,lon=?,accuracy=?,loc_at=?,last_seen=? WHERE id=?",
                   (lat, lon, acc, now(), now(), d["id"]))
+        last = c.execute("SELECT lat,lon,created_at FROM location_history WHERE device_id=? ORDER BY id DESC LIMIT 1",
+                         (d["id"],)).fetchone()
+        if not last or abs(last["lat"]-lat) > 0.0001 or abs(last["lon"]-lon) > 0.0001 or now()-last["created_at"] >= 600:
+            c.execute("INSERT INTO location_history(device_id,lat,lon,accuracy,created_at) VALUES(?,?,?,?,?)",
+                      (d["id"], lat, lon, acc, now()))
+            c.execute("""DELETE FROM location_history WHERE device_id=? AND id NOT IN
+                         (SELECT id FROM location_history WHERE device_id=? ORDER BY id DESC LIMIT 500)""",
+                      (d["id"], d["id"]))
         return 200, {"ok": True}
 
 def decode_b64(s, max_bytes):
@@ -281,6 +339,22 @@ def act_reportscreenframe(args):
         touch(c, d["id"])
         return 200, {"ok": True}
 
+def act_downloadtofile(args):
+    if not isinstance(args.get("fileId"), int):
+        return 400, {"error": "Invalid fileId."}
+    with LOCK, db() as c:
+        d = auth_device(c, args)
+        if not d: return 401, {"error": "Device token mismatch."}
+        r = c.execute("SELECT * FROM tophone WHERE id=?", (args["fileId"],)).fetchone()
+        if not r: return 404, {"error": "Not found."}
+        p = os.path.join(FILES_DIR, os.path.basename(r["path"]))
+        if not os.path.exists(p): return 404, {"error": "Not found."}
+        with open(p, "rb") as f: raw = f.read()
+        c.execute("UPDATE tophone SET downloaded_at=? WHERE id=?", (now(), r["id"]))
+        touch(c, d["id"])
+        return 200, {"name": r["name"], "mimeType": r["mime_type"],
+                     "dataBase64": base64.b64encode(raw).decode()}
+
 def act_pollcommands(args):
     with LOCK, db() as c:
         d = auth_device(c, args)
@@ -290,8 +364,10 @@ def act_pollcommands(args):
         out = []
         for r in rows:
             c.execute("UPDATE commands SET status='sent',updated_at=? WHERE id=?", (now(), r["id"]))
+            try: cargs = json.loads(r["args"] or "{}")
+            except Exception: cargs = {}
             out.append({"id": r["id"], "type": r["type"], "note": r["note"] or "",
-                        "createdAt": r["created_at"]})
+                        "args": cargs, "createdAt": r["created_at"]})
         touch(c, d["id"])
         return 200, {"commands": out}
 
@@ -315,7 +391,8 @@ ACTIONS = {"pairdevice": lambda a, ip: act_pairdevice(a, ip),
            "uploadphonefile": lambda a, ip: act_uploadphonefile(a),
            "reportscreenframe": lambda a, ip: act_reportscreenframe(a),
            "pollcommands": lambda a, ip: act_pollcommands(a),
-           "ackcommand": lambda a, ip: act_ackcommand(a)}
+           "ackcommand": lambda a, ip: act_ackcommand(a),
+           "downloadtofile": lambda a, ip: act_downloadtofile(a)}
 
 # ---------------- dashboard ----------------
 LOGIN_HTML = """<!doctype html><html lang="bn"><meta charset="utf-8">
@@ -344,6 +421,8 @@ a{color:#60a5fa}.code{font-size:36px;letter-spacing:8px;font-weight:800}
 .thumb img{width:100%;height:140px;object-fit:cover;border-radius:8px;display:block;background:#334155}
 .thumb .nm{font-size:13px;word-break:break-all;margin:6px 0 2px}
 #screenimg{max-width:100%;max-height:70vh;border-radius:10px;background:#0f172a;display:none}
+input,select{background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:8px;border-radius:8px;margin:3px;max-width:100%}
+#callalert{display:none;background:#7f1d1d;border-radius:12px;padding:14px;margin:10px 0;font-size:18px}
 .dl{display:inline-block;background:#2563eb;color:#fff;padding:7px 12px;border-radius:8px;text-decoration:none;margin-top:6px}
 </style>
 <h1>📱 Phone Dashboard <span class="muted" id="online"></span>
@@ -351,6 +430,57 @@ a{color:#60a5fa}.code{font-size:36px;letter-spacing:8px;font-weight:800}
 <div id="empty" class="card" style="display:none"><h3>এখনো কোনো ফোন pair হয়নি</h3>
 <p>ফোনে companion app খুলে Start চাপলেই নিজে থেকে connect হয়ে যাবে — কোনো code লাগবে না।</p></div>
 <div class="grid" id="stats"></div>
+<div id="callalert"></div>
+<div class="card"><h3>🎛 Control</h3>
+<div>
+<button onclick="cmd('volume_down')">🔉 Volume −</button>
+<button onclick="cmd('volume_up')">🔊 Volume +</button>
+<input id="vol" type="number" min="0" max="100" placeholder="Volume %" style="width:90px">
+<button onclick="cmd('volume_set',{percent:+val('vol')})">Volume set</button>
+<button onclick="cmd('ringer_mode',{mode:'silent'})">🔇 Silent</button>
+<button onclick="cmd('ringer_mode',{mode:'vibrate'})">📳 Vibrate mode</button>
+<button onclick="cmd('ringer_mode',{mode:'normal'})">🔔 Normal</button>
+</div><div>
+<button onclick="cmd('torch',{on:true})">🔦 Torch ON</button>
+<button onclick="cmd('torch',{on:false})">Torch OFF</button>
+<button onclick="cmd('vibrate')">📳 Vibrate</button>
+<button onclick="cmd('alarm_play')">⏰ Alarm বাজাও</button>
+<button onclick="cmd('alarm_stop')">Alarm থামাও</button>
+<button onclick="cmd('reject_call')" class="red">📞 Call reject</button>
+</div><div>
+<input id="bright" type="number" min="0" max="100" placeholder="Brightness %" style="width:110px">
+<button onclick="cmd('brightness',{percent:+val('bright')})">🔆 Brightness set</button>
+<button onclick="cmd('wifi')">📶 Wi-Fi panel</button>
+<button onclick="cmd('bluetooth')">Bluetooth settings</button>
+<button onclick="cmd('airplane')">✈️ Airplane settings</button>
+<span class="muted">Android সরাসরি Wi-Fi/Bluetooth/airplane toggle আটকায় — ফোনে panel/settings খুলবে।</span>
+</div><div>
+<input id="smsnum" placeholder="SMS নম্বর" style="width:150px">
+<input id="smstext" placeholder="SMS লেখা" style="width:260px">
+<button onclick="cmd('send_sms',{number:val('smsnum'),text:val('smstext')})">💬 SMS পাঠাও</button>
+</div><div>
+<input id="callnum" placeholder="Call নম্বর" style="width:150px">
+<button onclick="cmd('make_call',{number:val('callnum')})">📞 Call করো</button>
+<input id="notiftitle" placeholder="Notification শিরোনাম" style="width:180px">
+<input id="notiftext" placeholder="Message" style="width:220px">
+<button onclick="cmd('push_notification',{title:val('notiftitle'),text:val('notiftext')})">🔔 ফোনে message পাঠাও</button>
+</div><div>
+<input id="pkg" placeholder="App package (com.whatsapp)" style="width:230px">
+<button onclick="cmd('open_app',{package:val('pkg')})">📲 App খোলো</button>
+<input id="url" placeholder="https://…" style="width:230px">
+<button onclick="cmd('open_url',{url:val('url')})">🌐 Link খোলো</button>
+</div><div>
+<button onclick="cmd('camera_photo',{facing:'back'})">📷 পেছনের camera ছবি</button>
+<button onclick="cmd('camera_photo',{facing:'front'})">🤳 সামনের camera ছবি</button>
+<button onclick="cmd('mic_record',{seconds:10})">🎤 10s record</button>
+<span class="muted">Camera/mic চললে ফোনে notification দেখা যাবে। ছবি/record File tab-এ আসবে।</span>
+</div><div>
+<input type="file" id="tofile">
+<button onclick="sendFileToPhone()">📤 File ফোনে পাঠাও (Downloads)</button>
+<span class="muted" id="tofilestat"></span>
+</div></div>
+<div class="card"><h3>🔋 Battery ইতিহাস (24h)</h3><div id="battgraph" class="muted">তথ্য নেই</div></div>
+<div class="card"><h3>📍 Location ইতিহাস</h3><div id="lochist" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>📸 Screenshot</h3>
 <p class="muted">বাটন চাপলে ফোনে অনুমতি (consent) চাইবে — ফোনে Allow করলেই সেই মুহূর্তের screenshot ছবি এখানে আসবে। Banking/password জাতীয় সুরক্ষিত screen কালো দেখাতে পারে।</p>
 <button onclick="cmd('screenshot')">📸 Screenshot নাও</button>
@@ -368,16 +498,29 @@ a{color:#60a5fa}.code{font-size:36px;letter-spacing:8px;font-weight:800}
 <button class="red" onclick="revoke()">ফোন unpair করো</button></div>
 <script>
 let DATA=null, TAB='notification';
-const TABS=[['notification','Notification'],['file','File/ছবি'],['sms','SMS'],['call','Call'],['contact','Contacts'],['event','Calendar']];
+const TABS=[['notification','Notification'],['file','File/ছবি'],['sms','SMS'],['call','Call'],['contact','Contacts'],['event','Calendar'],['usage','App ব্যবহার']];
 const CMDS=[['ring','🔔 ফোন বাজাও'],['lock','🔒 লক'],['locate','📍 Location'],
 ['sync_notifications','Notification sync'],
-['sync_files','File sync'],['sync_messages','SMS/Call sync'],['sync_contacts','Contacts sync']];
+['sync_files','File sync'],['sync_messages','SMS/Call sync'],['sync_contacts','Contacts sync'],['sync_usage','Usage sync']];
 document.getElementById('srv').textContent=location.origin;
 document.getElementById('cmds').innerHTML=CMDS.map(c=>`<button onclick="cmd('${c[0]}')">${c[1]}</button>`).join('');
 document.getElementById('tabs').innerHTML=TABS.map(t=>`<button data-t="${t[0]}" onclick="TAB='${t[0]}';render()">${t[1]}</button>`).join('');
 const esc=s=>String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
 const fmt=t=>t?new Date(t*1000).toLocaleString():'—';
-async function cmd(t){await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:t})});load();}
+const val=id=>document.getElementById(id).value.trim();
+async function cmd(t,args){await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:t,args:args||{}})});setTimeout(load,800);}
+async function sendFileToPhone(){
+ let f=document.getElementById('tofile').files[0];
+ if(!f){alert('আগে file বেছে নাও');return;}
+ if(f.size>15*1024*1024){alert('File 15MB-এর বেশি');return;}
+ document.getElementById('tofilestat').textContent='পাঠানো হচ্ছে…';
+ let buf=await f.arrayBuffer();let bin='';let bytes=new Uint8Array(buf);
+ for(let i=0;i<bytes.length;i+=32768)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+32768));
+ let r=await fetch('/api/send-file',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({name:f.name,mimeType:f.type||'application/octet-stream',dataBase64:btoa(bin)})});
+ document.getElementById('tofilestat').textContent=r.ok?'✅ পাঠানো হয়েছে — ফোন Downloads-এ save করবে':'❌ পাঠানো যায়নি';
+ load();
+}
 async function clearKind(){if(confirm('সব synced data মুছবে? ফোনের data মুছবে না।'))
  await fetch('/api/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'all'})});load();}
 async function revoke(){if(confirm('ফোন unpair হবে, token বাতিল হবে। নিশ্চিত?'))
@@ -412,6 +555,13 @@ async function downloadScreenshot(){
   setTimeout(()=>URL.revokeObjectURL(a.href),5000);
  }catch(e){alert('Screenshot নেওয়া যায়নি।');}
 }
+function battSvg(bh){
+ let w=720,h=140,t0=bh[0].created_at,t1=bh[bh.length-1].created_at||t0+1;
+ let pts=bh.map(r=>((r.created_at-t0)/Math.max(1,t1-t0)*w).toFixed(1)+','+(h-r.battery/100*h).toFixed(1)).join(' ');
+ return '<svg viewBox="0 0 '+w+' '+h+'" style="width:100%;height:140px;background:#0f172a;border-radius:8px">'+
+  '<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="'+pts+'"/></svg>'+
+  '<div class="muted">এখন '+bh[bh.length-1].battery+'% · '+bh.length+'টা point</div>';
+}
 async function load(){DATA=await(await fetch('/api/dashboard')).json();render();}
 function render(){let d=DATA.device;
  document.querySelectorAll('#tabs button').forEach(b=>b.className=b.dataset.t==TAB?'on':'');
@@ -419,7 +569,22 @@ function render(){let d=DATA.device;
  document.getElementById('online').textContent=d?(d.online?'● Online':'○ Offline — শেষ দেখা '+fmt(d.last_seen)):'';
  let st=d?[['ডিভাইস',esc(d.name)+' ('+esc(d.model)+')'],['Battery',(d.battery??'—')+'%'+(d.charging?' ⚡':'')],
  ['Storage',(d.storage_used??'—')+' / '+(d.storage_total??'—')+' GB'],['Network',esc(d.network||'—')],
+ ['Wi-Fi',esc(d.wifi_ssid||'—')],['Mobile data (boot থেকে)',d.data_used_mb!=null?d.data_used_mb+' MB':'—'],
+ ['Signal',d.signal_dbm!=null?d.signal_dbm+' dBm':'—'],
+ ['তাপমাত্রা',d.battery_temp!=null?d.battery_temp+'°C':'—'],
+ ['RAM',(d.ram_used_mb??'—')+' / '+(d.ram_total_mb??'—')+' MB'],
+ ['🎵 চলছে',esc(d.now_playing||'—')],['📋 Clipboard',esc(d.clipboard||'—')],
  ['Android',esc(d.android_version||'—')],['শেষ sync',fmt(d.last_seen)]]:[];
+ let ca=document.getElementById('callalert');
+ if(d&&d.call_state=='ringing'){ca.style.display='block';
+  ca.innerHTML='📞 Incoming call'+(d.call_number?' — '+esc(d.call_number):'')+
+   ' <button class="red" onclick="cmd(\'reject_call\')">Reject</button>';}
+ else ca.style.display='none';
+ let bh=DATA.batteryHistory||[];
+ document.getElementById('battgraph').innerHTML=bh.length>1?battSvg(bh):'তথ্য জমছে — কিছুক্ষণ পর graph আসবে।';
+ let lh=DATA.locationHistory||[];
+ document.getElementById('lochist').innerHTML=lh.length?'<table><tr><th>সময়</th><th>জায়গা</th><th></th></tr>'+
+  lh.slice(0,30).map(r=>`<tr><td>${fmt(r.created_at)}</td><td>${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</td><td><a target="_blank" href="https://www.google.com/maps?q=${r.lat},${r.lon}">Map</a></td></tr>`).join('')+'</table>':'তথ্য নেই';
  document.getElementById('stats').innerHTML=st.map(s=>`<div class="card"><div class="muted">${s[0]}</div><div class="big">${s[1]}</div></div>`).join('');
  document.getElementById('loc').innerHTML=d&&d.lat!=null?
   `${d.lat}, ${d.lon} (±${d.accuracy??'?'}m, ${fmt(d.loc_at)}) — <a target="_blank" href="https://www.google.com/maps?q=${d.lat},${d.lon}">Map-এ দেখো</a>`:'তথ্য নেই';
@@ -438,12 +603,13 @@ function render(){let d=DATA.device;
    :'<p class="muted">এখনো ছবি upload হয়নি — ফোনে app Start/Sync করলে সর্বশেষ ছবি এখানে preview সহ আসবে।</p>';
   h+='<h4>📄 অন্য file ('+others.length+')</h4>';
   h+=others.length?'<table><tr><th>নাম</th><th>বিবরণ</th><th>সময়</th><th></th></tr>'+
-   others.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a></td></tr>`).join('')+'</table>'
+   others.map(r=>`<tr><td>${esc(r.name)}${(r.mime_type||'').startsWith('audio/')?'<br><audio controls src="/api/file/'+r.id+'?inline=1"></audio>':''}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a></td></tr>`).join('')+'</table>'
    :'<p class="muted">অন্য file এখনো আসেনি।</p>';
   let meta=DATA.items.file||[];
   if(meta.length){
    h+='<h4>ফোনের সব file-এর তালিকা ('+meta.length+')</h4><table><tr><th>নাম</th><th>বিবরণ</th><th>সময়</th></tr>'+
-    meta.map(r=>`<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.mime_type||'')} · ${kb(r.size_bytes)}</td><td>${esc(r.item_at||fmt(r.created_at))}</td></tr>`).join('')+'</table>';
+    meta.map(r=>{let mid=(r.external_id||'').replace('media-','');
+     return `<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.mime_type||'')} · ${kb(r.size_bytes)}</td><td>${esc(r.item_at||fmt(r.created_at))}</td><td>${/^\d+$/.test(mid)?'<button class="red" onclick="if(confirm(\'ফোন থেকে file মুছবে?\'))cmd(\'delete_file\',{mediaId:'+mid+'})">🗑 ফোন থেকে মুছো</button>':''}</td></tr>`;}).join('')+'</table>';
   }
   document.getElementById('items').innerHTML=h;
  }else{
@@ -463,20 +629,29 @@ def dashboard_data():
         if d:
             dev = {k: d[k] for k in ("id","name","model","android_version","app_version","battery",
                    "charging","storage_used","storage_total","network","lat","lon","accuracy",
-                   "loc_at","last_seen")}
+                   "loc_at","last_seen","wifi_ssid","data_used_mb","signal_dbm","now_playing",
+                   "clipboard","battery_temp","ram_used_mb","ram_total_mb","call_state","call_number")}
             dev["permissions"] = json.loads(d["permissions"] or "{}")
             dev["online"] = bool(d["last_seen"] and now() - d["last_seen"] < 180)
         items = {}
         for kind in KINDS:
-            rows = c.execute("""SELECT title,subtitle,body,mime_type,size_bytes,item_at,created_at
+            rows = c.execute("""SELECT external_id,title,subtitle,body,mime_type,size_bytes,item_at,created_at
                                 FROM items WHERE kind=? ORDER BY id DESC LIMIT 200""", (kind,)).fetchall()
             items[kind] = [dict(r) for r in rows]
         uploads = [dict(r) for r in c.execute(
             "SELECT id,name,mime_type,size_bytes,external_id,created_at FROM uploads ORDER BY id DESC LIMIT 200")]
         commands = [dict(r) for r in c.execute(
             "SELECT id,type,status,note,created_at FROM commands ORDER BY id DESC LIMIT 50")]
+        loc_hist = [dict(r) for r in c.execute(
+            "SELECT lat,lon,accuracy,created_at FROM location_history ORDER BY id DESC LIMIT 100")]
+        batt_hist = [dict(r) for r in c.execute(
+            "SELECT battery,charging,created_at FROM battery_history WHERE created_at>=? ORDER BY id",
+            (now() - 86400,))]
+        tophone = [dict(r) for r in c.execute(
+            "SELECT id,name,mime_type,size_bytes,created_at,downloaded_at FROM tophone ORDER BY id DESC LIMIT 50")]
         return {"device": dev, "items": items, "uploads": uploads,
-                "commands": commands,
+                "commands": commands, "locationHistory": loc_hist,
+                "batteryHistory": batt_hist, "toPhone": tophone,
                 "screen": {"has": SCREEN["data"] is not None, "at": SCREEN["at"]}}
 
 class Handler(BaseHTTPRequestHandler):
@@ -557,12 +732,34 @@ class Handler(BaseHTTPRequestHandler):
                 body = self.read_json()
                 if body.get("type") not in COMMANDS:
                     return self.send_body(400, {"error": "Unknown command."})
+                cargs = body.get("args") if isinstance(body.get("args"), dict) else {}
+                if len(json.dumps(cargs)) > 4000:
+                    return self.send_body(400, {"error": "Args too large."})
                 with LOCK, db() as c:
                     d = c.execute("SELECT id FROM devices ORDER BY id DESC LIMIT 1").fetchone()
                     if not d: return self.send_body(400, {"error": "No paired phone."})
-                    cur = c.execute("INSERT INTO commands(device_id,type,created_at,updated_at) VALUES(?,?,?,?)",
-                                    (d["id"], body["type"], now(), now()))
+                    cur = c.execute("INSERT INTO commands(device_id,type,args,created_at,updated_at) VALUES(?,?,?,?,?)",
+                                    (d["id"], body["type"], json.dumps(cargs), now(), now()))
                 return self.send_body(200, {"id": cur.lastrowid, "ok": True})
+            if path == "/api/send-file":
+                body = self.read_json()
+                name = os.path.basename(str(body.get("name") or ""))[:300]
+                mime = str(body.get("mimeType") or "application/octet-stream")[:120]
+                if not name: return self.send_body(400, {"error": "Invalid file."})
+                try: raw = decode_b64(body.get("dataBase64"), 15 * 1024 * 1024)
+                except Exception: return self.send_body(400, {"error": "Invalid or too-large file (max 15MB)."})
+                safe = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "file"
+                with LOCK, db() as c:
+                    d = c.execute("SELECT id FROM devices ORDER BY id DESC LIMIT 1").fetchone()
+                    if not d: return self.send_body(400, {"error": "No paired phone."})
+                    stored = f"to-{now()}-{secrets.token_hex(4)}-{safe}"
+                    with open(os.path.join(FILES_DIR, stored), "wb") as f: f.write(raw)
+                    cur = c.execute("""INSERT INTO tophone(name,mime_type,path,size_bytes,created_at)
+                                       VALUES(?,?,?,?,?)""", (name, mime, stored, len(raw), now()))
+                    fid = cur.lastrowid
+                    c.execute("INSERT INTO commands(device_id,type,args,created_at,updated_at) VALUES(?,?,?,?,?)",
+                              (d["id"], "send_file", json.dumps({"fileId": fid, "name": name}), now(), now()))
+                return self.send_body(200, {"id": fid, "ok": True})
             if path == "/api/clear":
                 body = self.read_json(); kind = body.get("kind")
                 with LOCK, db() as c:
@@ -572,6 +769,7 @@ class Handler(BaseHTTPRequestHandler):
                             try: os.remove(os.path.join(FILES_DIR, os.path.basename(u["path"])))
                             except Exception: pass
                         c.execute("DELETE FROM uploads")
+                        c.execute("DELETE FROM location_history"); c.execute("DELETE FROM battery_history")
                         SCREEN.update({"data": None, "at": 0, "device_id": None})
                     elif kind in KINDS: c.execute("DELETE FROM items WHERE kind=?", (kind,))
                     else: return self.send_body(400, {"error": "Unknown kind."})

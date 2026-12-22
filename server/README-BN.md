@@ -11,6 +11,31 @@ upload হয়, dedupe সহ), আর dashboard থেকে **📸 Screensho
 
 শুধু Python 3 লাগবে, কোনো pip install লাগবে না।
 
+## v1.3-এ যা যোগ হয়েছে (সব feature)
+
+**দেখা:** location ইতিহাস (শেষ ৫০০ point, map link), battery ইতিহাস graph (24h),
+কোন app কতক্ষণ ব্যবহার (Usage access permission লাগবে), Wi-Fi নাম, mobile data
+(boot থেকে), signal, এখন চলা গান/video, clipboard (Android 10+: app সামনে
+খোলা থাকলেই পড়া যায় — best effort), battery তাপমাত্রা, RAM, incoming call alert।
+
+**Control (website থেকে):** volume set/up/down, silent/vibrate/normal (silent-এ
+DND access লাগতে পারে), torch on/off, vibrate, alarm বাজানো/থামানো, SMS পাঠানো,
+call করা, ফোনে notification/message পাঠানো, app/link খোলা, brightness
+(Write settings permission লাগবে), ফোনের file delete (ফোনে অনুমতি চাইতে পারে),
+website থেকে file পাঠালে ফোনের Downloads-এ save, call reject।
+
+**Camera/mic:** website থেকে সামনে/পেছনের camera ছবি আর ১০ সেকেন্ড mic record —
+চলার সময় ফোনে notification দেখা যাবে; ছবি/record File tab-এ preview/play/download।
+
+**Android-এর সীমা:** Wi-Fi/Bluetooth/airplane সরাসরি toggle করা যায় না —
+website বাটন চাপলে ফোনে panel/settings খুলবে, সেখান থেকে বদলাতে হবে।
+WhatsApp/Facebook-এর ভেতরের chat পড়া যায় না (শুধু notification), ফোন unlock
+করা যায় না, banking screen screenshot কালো আসতে পারে।
+
+**নতুন permission:** app-এর "সব runtime permission" বাটনে camera, mic, SMS
+পাঠানো, call, phone state, Bluetooth যোগ হয়েছে। আলাদা বাটন আছে Usage access,
+Write settings আর Do Not Disturb access-এর জন্য। v1.2-এর উপরেই install করো।
+
 ## Windows PC-তে চালানো (সবচেয়ে সহজ, একই Wi-Fi)
 
 1. PC-তে Python 3 install করো (python.org থেকে, "Add to PATH" টিক দাও)।
