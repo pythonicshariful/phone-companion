@@ -17,7 +17,8 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8766"))
 LOCK = threading.RLock()
 PAIR_ATTEMPTS = {}  # ip -> [timestamps]
-SCREEN = {"data": None, "mime": "image/jpeg", "at": 0, "device_id": None}  # latest live frame only
+SCREENS = {}  # device_id -> {"data","mime","at"} latest screenshot frame per phone
+APK_URL = "https://drive.google.com/file/d/1aerVzYvDQxUG_MbbJuLrz5G1mwOA8oGV/view?usp=drivesdk"
 KINDS = {"notification", "file", "sms", "call", "contact", "event", "usage"}
 COMMANDS = {"ring","lock","locate","screenshot",
             "sync_notifications","sync_files","sync_messages","sync_contacts","sync_usage",
@@ -76,12 +77,25 @@ def init_db():
                          ("call_state","TEXT"),("call_number","TEXT")]:
             if col not in dev_cols:
                 c.execute(f"ALTER TABLE devices ADD COLUMN {col} {typ}")
+        if "install_id" not in dev_cols:
+            c.execute("ALTER TABLE devices ADD COLUMN install_id TEXT")
+        # multi-phone: items uniqueness must be per-device, not global
+        row = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='items'").fetchone()
+        if row and "UNIQUE(kind, external_id)" in row[0]:
+            c.executescript("""
+            CREATE TABLE items_new(id INTEGER PRIMARY KEY AUTOINCREMENT,
+              device_id INTEGER, kind TEXT, external_id TEXT, title TEXT, subtitle TEXT,
+              body TEXT, mime_type TEXT, size_bytes INTEGER, item_at TEXT, created_at INTEGER,
+              UNIQUE(device_id, kind, external_id));
+            INSERT OR IGNORE INTO items_new SELECT * FROM items;
+            DROP TABLE items; ALTER TABLE items_new RENAME TO items;""")
         cmd_cols = {r[1] for r in c.execute("PRAGMA table_info(commands)")}
         if "args" not in cmd_cols:
             c.execute("ALTER TABLE commands ADD COLUMN args TEXT DEFAULT '{}'")
         try:
-            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uploads_external "
-                      "ON uploads(external_id) WHERE external_id IS NOT NULL")
+            c.execute("DROP INDEX IF EXISTS uploads_external")
+            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uploads_device_external "
+                      "ON uploads(device_id, external_id) WHERE external_id IS NOT NULL")
         except Exception:
             pass  # pre-existing duplicates: dedupe still enforced in code
         if not c.execute("SELECT v FROM meta WHERE k='secret'").fetchone():
@@ -159,15 +173,16 @@ def act_pairdevice(args, ip):
             return 401, {"error": "Pairing code invalid or expired."}
         c.execute("UPDATE pairing_codes SET used_at=? WHERE id=?", (now(), r["id"]))
         token = secrets.token_hex(24)  # 48 hex chars
-        cur = c.execute("""INSERT INTO devices(name,model,android_version,app_version,token_hash,last_seen,created_at)
-                           VALUES(?,?,?,?,?,?,?)""",
+        cur = c.execute("""INSERT INTO devices(name,model,android_version,app_version,token_hash,install_id,last_seen,created_at)
+                           VALUES(?,?,?,?,?,?,?,?)""",
                         (name, model, str(args.get("androidVersion") or "")[:40],
-                         str(args.get("appVersion") or "")[:40], sha(token), now(), now()))
+                         str(args.get("appVersion") or "")[:40], sha(token),
+                         str(args.get("installId") or "")[:80] or None, now(), now()))
         return 200, {"deviceId": cur.lastrowid, "deviceToken": token}
 
 def act_autopair(args, ip):
-    """Zero-setup connect for Shariful's own app: embedded appKey must match
-    env AUTOPAIR_KEY. Single-user dashboard: replaces any previous device."""
+    """Zero-setup connect: embedded appKey must match env AUTOPAIR_KEY.
+    Multi-phone: matched by installId, other phones keep their data."""
     expected = os.environ.get("AUTOPAIR_KEY") or ""
     if not expected:
         return 403, {"error": "Autopair disabled."}
@@ -180,23 +195,31 @@ def act_autopair(args, ip):
         return 403, {"error": "Autopair key mismatch."}
     name = str(args.get("deviceName") or "")[:80]
     model = str(args.get("model") or "")[:80]
+    install_id = str(args.get("installId") or "")[:80]
     if not name or not model:
         return 400, {"error": "Invalid autopair request."}
     with LOCK, db() as c:
-        for old in c.execute("SELECT id FROM devices").fetchall():
-            c.execute("DELETE FROM commands WHERE device_id=?", (old["id"],))
-            for u in c.execute("SELECT path FROM uploads WHERE device_id=?", (old["id"],)).fetchall():
-                try: os.remove(os.path.join(FILES_DIR, os.path.basename(u["path"])))
-                except Exception: pass
-            c.execute("DELETE FROM uploads WHERE device_id=?", (old["id"],))
-        SCREEN.update({"data": None, "at": 0, "device_id": None})
-        c.execute("DELETE FROM location_history"); c.execute("DELETE FROM battery_history")
-        c.execute("DELETE FROM devices")
+        # Multi-phone: same installId = same phone (rotate token, keep data);
+        # a different installId is a NEW phone. Other phones are never touched.
+        old = None
+        if install_id:
+            old = c.execute("SELECT * FROM devices WHERE install_id=?", (install_id,)).fetchone()
+        if not old and not install_id:
+            # old app versions without installId: fall back to name+model match
+            old = c.execute("SELECT * FROM devices WHERE name=? AND model=? ORDER BY id DESC LIMIT 1",
+                            (name, model)).fetchone()
         token = secrets.token_hex(24)
-        cur = c.execute("""INSERT INTO devices(name,model,android_version,app_version,token_hash,last_seen,created_at)
-                           VALUES(?,?,?,?,?,?,?)""",
+        if old:
+            c.execute("""UPDATE devices SET name=?,model=?,android_version=?,app_version=?,
+                         token_hash=?,install_id=COALESCE(NULLIF(?,'') ,install_id),last_seen=? WHERE id=?""",
+                      (name, model, str(args.get("androidVersion") or "")[:40],
+                       str(args.get("appVersion") or "")[:40], sha(token), install_id, now(), old["id"]))
+            return 200, {"deviceId": old["id"], "deviceToken": token}
+        cur = c.execute("""INSERT INTO devices(name,model,android_version,app_version,token_hash,install_id,last_seen,created_at)
+                           VALUES(?,?,?,?,?,?,?,?)""",
                         (name, model, str(args.get("androidVersion") or "")[:40],
-                         str(args.get("appVersion") or "")[:40], sha(token), now(), now()))
+                         str(args.get("appVersion") or "")[:40], sha(token),
+                         install_id or None, now(), now()))
         return 200, {"deviceId": cur.lastrowid, "deviceToken": token}
 
 def act_reportstatus(args):
@@ -256,7 +279,7 @@ def act_reportitems(args):
             ext = str(it["externalId"])[:200] if it.get("externalId") else None
             cur = c.execute("""INSERT INTO items(device_id,kind,external_id,title,subtitle,body,mime_type,size_bytes,item_at,created_at)
                                VALUES(?,?,?,?,?,?,?,?,?,?)
-                               ON CONFLICT(kind,external_id) DO UPDATE SET
+                               ON CONFLICT(device_id,kind,external_id) DO UPDATE SET
                                  title=excluded.title,subtitle=excluded.subtitle,body=excluded.body,
                                  mime_type=excluded.mime_type,size_bytes=excluded.size_bytes,
                                  item_at=excluded.item_at,created_at=excluded.created_at""",
@@ -312,7 +335,7 @@ def act_uploadphonefile(args):
         if not d: return 401, {"error": "Device token mismatch."}
         stored = f"{now()}-{secrets.token_hex(4)}-{safe}"
         with open(os.path.join(FILES_DIR, stored), "wb") as f: f.write(raw)
-        old = c.execute("SELECT * FROM uploads WHERE external_id=?", (ext,)).fetchone() if ext else None
+        old = c.execute("SELECT * FROM uploads WHERE external_id=? AND device_id=?", (ext, d["id"])).fetchone() if ext else None
         if old:
             try: os.remove(os.path.join(FILES_DIR, os.path.basename(old["path"])))
             except Exception: pass
@@ -335,13 +358,13 @@ def act_reportscreenframe(args):
     with LOCK, db() as c:
         d = auth_device(c, args)
         if not d: return 401, {"error": "Device token mismatch."}
-        SCREEN.update({"data": raw, "mime": mime, "at": now(), "device_id": d["id"]})
+        SCREENS[d["id"]] = {"data": raw, "mime": mime, "at": now()}
         # Screenshot history: also keep every shot as an upload so a new
         # screenshot never replaces the previous ones. Owner can mark
         # and delete selected shots from the dashboard gallery.
         ms = int(time.time() * 1000)
         ext = f"screenshot-{ms}"
-        while c.execute("SELECT 1 FROM uploads WHERE external_id=?", (ext,)).fetchone():
+        while c.execute("SELECT 1 FROM uploads WHERE external_id=? AND device_id=?", (ext, d["id"])).fetchone():
             ms += 1; ext = f"screenshot-{ms}"
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
         name = f"screenshot-{stamp}.jpg" if mime == "image/jpeg" else f"screenshot-{stamp}.png"
@@ -417,7 +440,7 @@ LOGIN_HTML = """<!doctype html><html lang="bn"><meta charset="utf-8">
 button{background:#2563eb;color:#fff;border:0;font-weight:600}.err{color:#f87171}</style>
 <div class="card"><h2>📱 Phone Dashboard</h2><p>Admin password দিয়ে লগইন করো</p>
 <form method="post" action="/login"><input type="password" name="password" placeholder="Password" required autofocus>
-<button>লগইন</button></form><p class="err">__ERR__</p></div></html>"""
+<button>লগইন</button></form><p class="err">__ERR__</p><p style="text-align:center"><a href="https://drive.google.com/file/d/1aerVzYvDQxUG_MbbJuLrz5G1mwOA8oGV/view?usp=drivesdk" target="_blank" rel="noopener" style="color:#7db4ff;font-weight:600;text-decoration:none">📥 APK download করো (v1.6)</a></p></div></html>"""
 
 DASH_HTML = r"""<!doctype html><html lang="bn"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -475,6 +498,12 @@ a{color:#7db4ff}
 #callalert{display:none;background:linear-gradient(180deg,#991b1b,#7f1d1d);border:1px solid #ef4444;border-radius:var(--radius);padding:16px;font-size:17px;font-weight:700}
 #callalert .btn-row{margin-top:10px}
 .perms{display:flex;flex-wrap:wrap;gap:8px}
+.dev-list{display:flex;flex-wrap:wrap;gap:10px}
+.dev-card{flex:1 1 210px;max-width:320px;text-align:left;background:#0b1220;border:2px solid var(--line);border-radius:14px;padding:12px 14px;color:var(--text);cursor:pointer;min-width:0}
+.dev-card:hover{border-color:var(--accent)}
+.dev-card.sel{border-color:var(--accent);background:#16294f}
+.dev-card .dn{font-weight:700;font-size:15px;overflow-wrap:anywhere}
+.dev-card .dm{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .chip{background:#0b1220;border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;overflow-wrap:anywhere}
 audio{width:100%;max-width:300px;margin-top:8px;display:block}
 hr{border:0;border-top:1px solid var(--line);margin:16px 0}
@@ -488,10 +517,11 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 }
 </style>
 <header class="top"><h1>📱 Phone Dashboard</h1><span id="online"></span><span class="spacer"></span>
-<a class="logout" href="/logout">লগআউট</a></header>
+<a class="logout" href="https://drive.google.com/file/d/1aerVzYvDQxUG_MbbJuLrz5G1mwOA8oGV/view?usp=drivesdk" target="_blank" rel="noopener">📥 APK download করো (v1.6)</a><a class="logout" href="/logout">লগআউট</a></header>
 <main>
 <div id="empty" class="card" style="display:none"><h3>এখনো কোনো ফোন pair হয়নি</h3>
 <p>ফোনে companion app খুলে Start চাপলেই নিজে থেকে connect হয়ে যাবে — কোনো code লাগবে না।</p></div>
+<div class="card"><h3>📱 ফোন বেছে নাও (<span id="devcount">0</span>)</h3><div id="devices" class="dev-list"></div></div>
 <div class="grid" id="stats"></div>
 <div id="callalert"></div>
 <div class="card"><h3>Permission অবস্থা</h3><div id="perms" class="muted">তথ্য নেই</div></div>
@@ -565,6 +595,9 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 </main>
 <script>
 let DATA=null, TAB='notification';
+let SEL=parseInt(new URLSearchParams(location.search).get('device')||localStorage.getItem('selDevice')||'0')||null;
+function selQS(){return SEL?('?device='+SEL):'';}
+function selectDevice(id){SEL=id;localStorage.setItem('selDevice',id);history.replaceState(null,'','?device='+id);frameAt=0;let img=document.getElementById('screenimg');img.style.display='none';img.removeAttribute('src');markedShots.clear();markedFiles.clear();load();pollScreen();}
 const TABS=[['notification','Notification'],['file','File/ছবি'],['sms','SMS'],['call','Call'],['contact','Contacts'],['event','Calendar'],['usage','App ব্যবহার']];
 const CMDS=[['ring','🔔 ফোন বাজাও'],['lock','🔒 লক'],['locate','📍 Location'],
 ['sync_notifications','Notification sync'],
@@ -575,7 +608,7 @@ document.getElementById('tabs').innerHTML=TABS.map(t=>`<button data-t="${t[0]}" 
 const esc=s=>String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
 const fmt=t=>t?new Date(t*1000).toLocaleString():'—';
 const val=id=>document.getElementById(id).value.trim();
-async function cmd(t,args){await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:t,args:args||{}})});setTimeout(load,800);}
+async function cmd(t,args){await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:t,args:args||{},deviceId:SEL})});setTimeout(load,800);}
 async function sendFileToPhone(){
  let f=document.getElementById('tofile').files[0];
  if(!f){alert('আগে file বেছে নাও');return;}
@@ -584,19 +617,19 @@ async function sendFileToPhone(){
  let buf=await f.arrayBuffer();let bin='';let bytes=new Uint8Array(buf);
  for(let i=0;i<bytes.length;i+=32768)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+32768));
  let r=await fetch('/api/send-file',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({name:f.name,mimeType:f.type||'application/octet-stream',dataBase64:btoa(bin)})});
+  body:JSON.stringify({name:f.name,mimeType:f.type||'application/octet-stream',dataBase64:btoa(bin),deviceId:SEL})});
  document.getElementById('tofilestat').textContent=r.ok?'✅ পাঠানো হয়েছে — ফোন Downloads-এ save করবে':'❌ পাঠানো যায়নি';
  load();
 }
 async function clearKind(){if(confirm('সব synced data মুছবে? ফোনের data মুছবে না।'))
- await fetch('/api/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'all'})});load();}
+ await fetch('/api/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'all',deviceId:SEL})});load();}
 async function revoke(){if(confirm('ফোন unpair হবে, token বাতিল হবে। নিশ্চিত?'))
- await fetch('/api/revoke',{method:'POST'});load();}
+ await fetch('/api/revoke',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deviceId:SEL})});SEL=null;localStorage.removeItem('selDevice');load();}
 const kb=n=>n==null?'—':n>1048576?(n/1048576).toFixed(1)+' MB':Math.round(n/1024)+' KB';
 let frameAt=0, frameUrl=null;
 async function pollScreen(){
  try{
-  let r=await fetch('/api/screen',{cache:'no-store'});
+  let r=await fetch('/api/screen'+selQS(),{cache:'no-store'});
   if(r.ok){
    frameAt=parseInt(r.headers.get('X-Frame-At')||'0');
    let blob=await r.blob();
@@ -612,7 +645,7 @@ async function pollScreen(){
 }
 async function downloadScreenshot(){
  try{
-  let r=await fetch('/api/screen',{cache:'no-store'});
+  let r=await fetch('/api/screen'+selQS(),{cache:'no-store'});
   if(!r.ok){alert('এখনো কোনো screenshot আসেনি — আগে Screenshot নাও চেপে ফোনে Allow করো।');return;}
   let blob=await r.blob();
   let a=document.createElement('a');
@@ -670,8 +703,13 @@ function battSvg(bh){
   '<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="'+pts+'"/></svg>'+
   '<div class="muted">এখন '+bh[bh.length-1].battery+'% · '+bh.length+'টা point</div>';
 }
-async function load(){DATA=await(await fetch('/api/dashboard')).json();render();}
+async function load(){DATA=await(await fetch('/api/dashboard'+selQS())).json();if(DATA.selectedDeviceId){SEL=DATA.selectedDeviceId;localStorage.setItem('selDevice',SEL);}render();}
 function render(){let d=DATA.device;
+ let devs=DATA.devices||[];
+ document.getElementById('devcount').textContent=devs.length;
+ document.getElementById('devices').innerHTML=devs.length?devs.map(x=>
+  `<button class="dev-card ${x.id==SEL?'sel':''}" onclick="selectDevice(${x.id})"><div class="dn">${x.online?'🟢':'⚪'} ${esc(x.name)}</div><div class="dm">${esc(x.model)} · app v${esc(x.app_version||'?')}</div><div class="dm">Battery ${x.battery??'—'}%${x.charging?' ⚡':''} · ${x.online?'Online':'Offline'}</div><div class="dm">শেষ দেখা: ${fmt(x.last_seen)}</div></button>`).join('')
+  :'<span class="muted">এখনো কোনো ফোন connect হয়নি — app install করে Start চাপলেই এখানে আসবে।</span>';
  document.querySelectorAll('#tabs button').forEach(b=>b.className=b.dataset.t==TAB?'on':'');
  document.getElementById('empty').style.display=d?'none':'block';
  document.getElementById('online').textContent=d?(d.online?'● Online':'○ Offline — শেষ দেখা '+fmt(d.last_seen)):'';
@@ -733,10 +771,26 @@ function render(){let d=DATA.device;
 load();setInterval(load,10000);pollScreen();setInterval(pollScreen,2000);
 </script></html>"""
 
-def dashboard_data():
+def resolve_device(c, device_id):
+    """Selected device row: explicit id if valid, else most recently seen.
+    Returns (row, error_bool)."""
+    if device_id is not None:
+        try: did = int(device_id)
+        except Exception: return None, True
+        r = c.execute("SELECT * FROM devices WHERE id=?", (did,)).fetchone()
+        return (r, False) if r else (None, True)
+    return c.execute("SELECT * FROM devices ORDER BY COALESCE(last_seen,0) DESC, id DESC LIMIT 1").fetchone(), False
+
+def dashboard_data(device_id=None):
     with LOCK, db() as c:
-        d = c.execute("SELECT * FROM devices ORDER BY id DESC LIMIT 1").fetchone()
-        dev = None
+        devices = []
+        for r in c.execute("SELECT * FROM devices ORDER BY COALESCE(last_seen,0) DESC, id DESC"):
+            devices.append({"id": r["id"], "name": r["name"], "model": r["model"],
+                            "app_version": r["app_version"], "battery": r["battery"],
+                            "charging": r["charging"], "last_seen": r["last_seen"],
+                            "online": bool(r["last_seen"] and now() - r["last_seen"] < 180)})
+        d, _err = resolve_device(c, device_id)
+        dev = None; did = d["id"] if d else -1
         if d:
             dev = {k: d[k] for k in ("id","name","model","android_version","app_version","battery",
                    "charging","storage_used","storage_total","network","lat","lon","accuracy",
@@ -747,23 +801,24 @@ def dashboard_data():
         items = {}
         for kind in KINDS:
             rows = c.execute("""SELECT external_id,title,subtitle,body,mime_type,size_bytes,item_at,created_at
-                                FROM items WHERE kind=? ORDER BY id DESC LIMIT 200""", (kind,)).fetchall()
+                                FROM items WHERE kind=? AND device_id=? ORDER BY id DESC LIMIT 200""",
+                             (kind, did)).fetchall()
             items[kind] = [dict(r) for r in rows]
         uploads = [dict(r) for r in c.execute(
-            "SELECT id,name,mime_type,size_bytes,external_id,created_at FROM uploads ORDER BY id DESC LIMIT 200")]
+            "SELECT id,name,mime_type,size_bytes,external_id,created_at FROM uploads WHERE device_id=? ORDER BY id DESC LIMIT 200", (did,))]
         commands = [dict(r) for r in c.execute(
-            "SELECT id,type,status,note,created_at FROM commands ORDER BY id DESC LIMIT 50")]
+            "SELECT id,type,status,note,created_at FROM commands WHERE device_id=? ORDER BY id DESC LIMIT 50", (did,))]
         loc_hist = [dict(r) for r in c.execute(
-            "SELECT lat,lon,accuracy,created_at FROM location_history ORDER BY id DESC LIMIT 100")]
+            "SELECT lat,lon,accuracy,created_at FROM location_history WHERE device_id=? ORDER BY id DESC LIMIT 100", (did,))]
         batt_hist = [dict(r) for r in c.execute(
-            "SELECT battery,charging,created_at FROM battery_history WHERE created_at>=? ORDER BY id",
-            (now() - 86400,))]
-        tophone = [dict(r) for r in c.execute(
-            "SELECT id,name,mime_type,size_bytes,created_at,downloaded_at FROM tophone ORDER BY id DESC LIMIT 50")]
-        return {"device": dev, "items": items, "uploads": uploads,
+            "SELECT battery,charging,created_at FROM battery_history WHERE device_id=? AND created_at>=? ORDER BY id",
+            (did, now() - 86400))]
+        scr = SCREENS.get(did) or {}
+        return {"device": dev, "devices": devices, "selectedDeviceId": d["id"] if d else None,
+                "items": items, "uploads": uploads,
                 "commands": commands, "locationHistory": loc_hist,
-                "batteryHistory": batt_hist, "toPhone": tophone,
-                "screen": {"has": SCREEN["data"] is not None, "at": SCREEN["at"]}}
+                "batteryHistory": batt_hist,
+                "screen": {"has": scr.get("data") is not None, "at": scr.get("at", 0)}}
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -793,12 +848,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.is_admin():
             return self.send_body(401, {"error": "Login required."})
         if path == "/api/dashboard":
-            return self.send_body(200, dashboard_data())
+            qs = parse_qs(urlparse(self.path).query)
+            return self.send_body(200, dashboard_data((qs.get("device") or [None])[0]))
         if path == "/api/screen":
-            if SCREEN["data"] is None:
+            qs = parse_qs(urlparse(self.path).query)
+            with LOCK, db() as c:
+                d, err = resolve_device(c, (qs.get("device") or [None])[0])
+            scr = SCREENS.get(d["id"]) if d and not err else None
+            if not scr or scr.get("data") is None:
                 return self.send_body(404, {"error": "No frame yet."})
-            return self.send_body(200, SCREEN["data"], SCREEN["mime"],
-                {"Cache-Control": "no-store", "X-Frame-At": str(SCREEN["at"])})
+            return self.send_body(200, scr["data"], scr["mime"],
+                {"Cache-Control": "no-store", "X-Frame-At": str(scr["at"])})
         m = re.match(r"^/api/file/(\d+)$", path)
         if m:
             with LOCK, db() as c:
@@ -847,7 +907,8 @@ class Handler(BaseHTTPRequestHandler):
                 if len(json.dumps(cargs)) > 4000:
                     return self.send_body(400, {"error": "Args too large."})
                 with LOCK, db() as c:
-                    d = c.execute("SELECT id FROM devices ORDER BY id DESC LIMIT 1").fetchone()
+                    d, err = resolve_device(c, body.get("deviceId"))
+                    if err: return self.send_body(400, {"error": "Unknown device."})
                     if not d: return self.send_body(400, {"error": "No paired phone."})
                     cur = c.execute("INSERT INTO commands(device_id,type,args,created_at,updated_at) VALUES(?,?,?,?,?)",
                                     (d["id"], body["type"], json.dumps(cargs), now(), now()))
@@ -861,7 +922,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception: return self.send_body(400, {"error": "Invalid or too-large file (max 15MB)."})
                 safe = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "file"
                 with LOCK, db() as c:
-                    d = c.execute("SELECT id FROM devices ORDER BY id DESC LIMIT 1").fetchone()
+                    d, err = resolve_device(c, body.get("deviceId"))
+                    if err: return self.send_body(400, {"error": "Unknown device."})
                     if not d: return self.send_body(400, {"error": "No paired phone."})
                     stored = f"to-{now()}-{secrets.token_hex(4)}-{safe}"
                     with open(os.path.join(FILES_DIR, stored), "wb") as f: f.write(raw)
@@ -890,27 +952,35 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/clear":
                 body = self.read_json(); kind = body.get("kind")
                 with LOCK, db() as c:
+                    d, err = resolve_device(c, body.get("deviceId"))
+                    if err: return self.send_body(400, {"error": "Unknown device."})
+                    if not d: return self.send_body(400, {"error": "No paired phone."})
                     if kind == "all":
-                        c.execute("DELETE FROM items")
-                        for u in c.execute("SELECT path FROM uploads").fetchall():
+                        c.execute("DELETE FROM items WHERE device_id=?", (d["id"],))
+                        for u in c.execute("SELECT path FROM uploads WHERE device_id=?", (d["id"],)).fetchall():
                             try: os.remove(os.path.join(FILES_DIR, os.path.basename(u["path"])))
                             except Exception: pass
-                        c.execute("DELETE FROM uploads")
-                        c.execute("DELETE FROM location_history"); c.execute("DELETE FROM battery_history")
-                        SCREEN.update({"data": None, "at": 0, "device_id": None})
-                    elif kind in KINDS: c.execute("DELETE FROM items WHERE kind=?", (kind,))
+                        c.execute("DELETE FROM uploads WHERE device_id=?", (d["id"],))
+                        c.execute("DELETE FROM location_history WHERE device_id=?", (d["id"],))
+                        c.execute("DELETE FROM battery_history WHERE device_id=?", (d["id"],))
+                        SCREENS.pop(d["id"], None)
+                    elif kind in KINDS:
+                        c.execute("DELETE FROM items WHERE kind=? AND device_id=?", (kind, d["id"]))
                     else: return self.send_body(400, {"error": "Unknown kind."})
                 return self.send_body(200, {"ok": True})
             if path == "/api/revoke":
+                try: body = self.read_json()
+                except Exception: body = {}
                 with LOCK, db() as c:
-                    d = c.execute("SELECT id FROM devices ORDER BY id DESC LIMIT 1").fetchone()
+                    d, err = resolve_device(c, body.get("deviceId") if isinstance(body, dict) else None)
+                    if err: return self.send_body(400, {"error": "Unknown device."})
                     if d:
                         for u in c.execute("SELECT path FROM uploads WHERE device_id=?", (d["id"],)).fetchall():
                             try: os.remove(os.path.join(FILES_DIR, os.path.basename(u["path"])))
                             except Exception: pass
-                        for tbl in ("items", "commands", "uploads"):
+                        for tbl in ("items", "commands", "uploads", "location_history", "battery_history"):
                             c.execute(f"DELETE FROM {tbl} WHERE device_id=?", (d["id"],))
-                        SCREEN.update({"data": None, "at": 0, "device_id": None})
+                        SCREENS.pop(d["id"], None)
                         c.execute("DELETE FROM devices WHERE id=?", (d["id"],))
                 return self.send_body(200, {"ok": True})
             return self.send_body(404, {"error": "Not found."})
