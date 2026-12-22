@@ -17,11 +17,12 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8766"))
 LOCK = threading.RLock()
 PAIR_ATTEMPTS = {}  # ip -> [timestamps]
+SCREEN = {"data": None, "mime": "image/jpeg", "at": 0, "device_id": None}  # latest live frame only
 KINDS = {"notification", "file", "sms", "call", "contact", "event"}
-COMMANDS = {"ring","lock","locate",
+COMMANDS = {"ring","lock","locate","screenshot",
             "sync_notifications","sync_files","sync_messages","sync_contacts"}
 ALIASES = {"pairDevice":"pairdevice","reportStatus":"reportstatus","reportItems":"reportitems",
-           "reportLocation":"reportlocation",
+           "reportLocation":"reportlocation","reportScreenFrame":"reportscreenframe",
            "uploadPhoneFile":"uploadphonefile","pollCommands":"pollcommands","ackCommand":"ackcommand"}
 
 def now(): return int(time.time())
@@ -55,6 +56,11 @@ def init_db():
           device_id INTEGER, name TEXT, mime_type TEXT, path TEXT, size_bytes INTEGER,
           external_id TEXT, created_at INTEGER);
         """)
+        try:
+            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uploads_external "
+                      "ON uploads(external_id) WHERE external_id IS NOT NULL")
+        except Exception:
+            pass  # pre-existing duplicates: dedupe still enforced in code
         if not c.execute("SELECT v FROM meta WHERE k='secret'").fetchone():
             c.execute("INSERT INTO meta VALUES('secret',?)", (secrets.token_hex(32),))
         # admin password
@@ -156,7 +162,11 @@ def act_autopair(args, ip):
     with LOCK, db() as c:
         for old in c.execute("SELECT id FROM devices").fetchall():
             c.execute("DELETE FROM commands WHERE device_id=?", (old["id"],))
+            for u in c.execute("SELECT path FROM uploads WHERE device_id=?", (old["id"],)).fetchall():
+                try: os.remove(os.path.join(FILES_DIR, os.path.basename(u["path"])))
+                except Exception: pass
             c.execute("DELETE FROM uploads WHERE device_id=?", (old["id"],))
+        SCREEN.update({"data": None, "at": 0, "device_id": None})
         c.execute("DELETE FROM devices")
         token = secrets.token_hex(24)
         cur = c.execute("""INSERT INTO devices(name,model,android_version,app_version,token_hash,last_seen,created_at)
@@ -238,17 +248,38 @@ def act_uploadphonefile(args):
     try: raw = decode_b64(args.get("dataBase64"), 15 * 1024 * 1024)
     except Exception: return 400, {"error": "Invalid or too-large file (max 15MB)."}
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "file"
+    ext = str(args.get("externalId") or "")[:200] or None
     with LOCK, db() as c:
         d = auth_device(c, args)
         if not d: return 401, {"error": "Device token mismatch."}
         stored = f"{now()}-{secrets.token_hex(4)}-{safe}"
         with open(os.path.join(FILES_DIR, stored), "wb") as f: f.write(raw)
+        old = c.execute("SELECT * FROM uploads WHERE external_id=?", (ext,)).fetchone() if ext else None
+        if old:
+            try: os.remove(os.path.join(FILES_DIR, os.path.basename(old["path"])))
+            except Exception: pass
+            c.execute("""UPDATE uploads SET device_id=?,name=?,mime_type=?,path=?,size_bytes=?,created_at=?
+                         WHERE id=?""", (d["id"], name, mime, stored, len(raw), now(), old["id"]))
+            touch(c, d["id"])
+            return 200, {"id": old["id"], "deduped": True}
         cur = c.execute("""INSERT INTO uploads(device_id,name,mime_type,path,size_bytes,external_id,created_at)
                            VALUES(?,?,?,?,?,?,?)""",
-                        (d["id"], name, mime, stored, len(raw),
-                         str(args.get("externalId") or "")[:200] or None, now()))
+                        (d["id"], name, mime, stored, len(raw), ext, now()))
         touch(c, d["id"])
-        return 200, {"id": cur.lastrowid}
+        return 200, {"id": cur.lastrowid, "deduped": False}
+
+def act_reportscreenframe(args):
+    mime = str(args.get("mimeType") or "image/jpeg")[:60]
+    if mime not in ("image/jpeg", "image/png"):
+        return 400, {"error": "Invalid frame type."}
+    try: raw = decode_b64(args.get("imageBase64"), 2 * 1024 * 1024)
+    except Exception: return 400, {"error": "Invalid or too-large frame (max 2MB)."}
+    with LOCK, db() as c:
+        d = auth_device(c, args)
+        if not d: return 401, {"error": "Device token mismatch."}
+        SCREEN.update({"data": raw, "mime": mime, "at": now(), "device_id": d["id"]})
+        touch(c, d["id"])
+        return 200, {"ok": True}
 
 def act_pollcommands(args):
     with LOCK, db() as c:
@@ -282,6 +313,7 @@ ACTIONS = {"pairdevice": lambda a, ip: act_pairdevice(a, ip),
            "reportitems": lambda a, ip: act_reportitems(a),
            "reportlocation": lambda a, ip: act_reportlocation(a),
            "uploadphonefile": lambda a, ip: act_uploadphonefile(a),
+           "reportscreenframe": lambda a, ip: act_reportscreenframe(a),
            "pollcommands": lambda a, ip: act_pollcommands(a),
            "ackcommand": lambda a, ip: act_ackcommand(a)}
 
@@ -307,12 +339,24 @@ button.red{background:#dc2626}button.grey{background:#475569}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px;border-bottom:1px solid #334155;text-align:left;vertical-align:top}
 .tabs button{background:#334155}.tabs button.on{background:#2563eb}.muted{color:#94a3b8}
 a{color:#60a5fa}.code{font-size:36px;letter-spacing:8px;font-weight:800}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+.thumb{background:#0f172a;border-radius:10px;padding:8px;overflow:hidden}
+.thumb img{width:100%;height:140px;object-fit:cover;border-radius:8px;display:block;background:#334155}
+.thumb .nm{font-size:13px;word-break:break-all;margin:6px 0 2px}
+#screenimg{max-width:100%;max-height:70vh;border-radius:10px;background:#0f172a;display:none}
+.dl{display:inline-block;background:#2563eb;color:#fff;padding:7px 12px;border-radius:8px;text-decoration:none;margin-top:6px}
 </style>
 <h1>📱 Phone Dashboard <span class="muted" id="online"></span>
 <a href="/logout" style="float:right;font-size:14px">লগআউট</a></h1>
 <div id="empty" class="card" style="display:none"><h3>এখনো কোনো ফোন pair হয়নি</h3>
 <p>ফোনে companion app খুলে Start চাপলেই নিজে থেকে connect হয়ে যাবে — কোনো code লাগবে না।</p></div>
 <div class="grid" id="stats"></div>
+<div class="card"><h3>📸 Screenshot</h3>
+<p class="muted">বাটন চাপলে ফোনে অনুমতি (consent) চাইবে — ফোনে Allow করলেই সেই মুহূর্তের screenshot ছবি এখানে আসবে। Banking/password জাতীয় সুরক্ষিত screen কালো দেখাতে পারে।</p>
+<button onclick="cmd('screenshot')">📸 Screenshot নাও</button>
+<button class="grey" onclick="downloadScreenshot()">⬇ Download</button>
+<span class="muted" id="screenage">এখনো screenshot নেওয়া হয়নি</span>
+<div style="margin-top:10px"><img id="screenimg" alt="screenshot"></div></div>
 <div class="card"><h3>অবস্থান (Location)</h3><div id="loc" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>Permission অবস্থা</h3><div id="perms" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>Command পাঠাও</h3><div id="cmds"></div>
@@ -324,7 +368,7 @@ a{color:#60a5fa}.code{font-size:36px;letter-spacing:8px;font-weight:800}
 <button class="red" onclick="revoke()">ফোন unpair করো</button></div>
 <script>
 let DATA=null, TAB='notification';
-const TABS=[['notification','Notification'],['file','File/ছবি'],['sms','SMS'],['call','Call'],['contact','Contacts'],['event','Calendar'],['uploads','Download']];
+const TABS=[['notification','Notification'],['file','File/ছবি'],['sms','SMS'],['call','Call'],['contact','Contacts'],['event','Calendar']];
 const CMDS=[['ring','🔔 ফোন বাজাও'],['lock','🔒 লক'],['locate','📍 Location'],
 ['sync_notifications','Notification sync'],
 ['sync_files','File sync'],['sync_messages','SMS/Call sync'],['sync_contacts','Contacts sync']];
@@ -338,6 +382,36 @@ async function clearKind(){if(confirm('সব synced data মুছবে? ফ�
  await fetch('/api/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'all'})});load();}
 async function revoke(){if(confirm('ফোন unpair হবে, token বাতিল হবে। নিশ্চিত?'))
  await fetch('/api/revoke',{method:'POST'});load();}
+const kb=n=>n==null?'—':n>1048576?(n/1048576).toFixed(1)+' MB':Math.round(n/1024)+' KB';
+let frameAt=0, frameUrl=null;
+async function pollScreen(){
+ try{
+  let r=await fetch('/api/screen',{cache:'no-store'});
+  if(r.ok){
+   frameAt=parseInt(r.headers.get('X-Frame-At')||'0');
+   let blob=await r.blob();
+   let url=URL.createObjectURL(blob);
+   let img=document.getElementById('screenimg');
+   img.src=url; img.style.display='block';
+   if(frameUrl)URL.revokeObjectURL(frameUrl);
+   frameUrl=url;
+  }
+ }catch(e){}
+ let age=frameAt?Math.max(0,Math.round(Date.now()/1000-frameAt)):null;
+ document.getElementById('screenage').textContent=age==null?'এখনো screenshot নেওয়া হয়নি':'শেষ screenshot '+age+'s আগে · '+fmt(frameAt);
+}
+async function downloadScreenshot(){
+ try{
+  let r=await fetch('/api/screen',{cache:'no-store'});
+  if(!r.ok){alert('এখনো কোনো screenshot আসেনি — আগে Screenshot নাও চেপে ফোনে Allow করো।');return;}
+  let blob=await r.blob();
+  let a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='screenshot-'+new Date().toISOString().replace(/[:.]/g,'-')+'.jpg';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+ }catch(e){alert('Screenshot নেওয়া যায়নি।');}
+}
 async function load(){DATA=await(await fetch('/api/dashboard')).json();render();}
 function render(){let d=DATA.device;
  document.querySelectorAll('#tabs button').forEach(b=>b.className=b.dataset.t==TAB?'on':'');
@@ -353,14 +427,33 @@ function render(){let d=DATA.device;
   `${esc(k)}: <b>${v=='granted'?'✅ দেওয়া আছে':v=='denied'?'❌ দেওয়া নেই':'❔ জানা নেই'}</b>`).join(' &nbsp; ')||'তথ্য নেই':'তথ্য নেই';
  document.getElementById('cmdhist').innerHTML=DATA.commands.length?
   '<table>'+DATA.commands.map(c=>`<tr><td>${esc(c.type)}</td><td>${esc(c.status)}</td><td>${esc(c.note||'')}</td><td>${fmt(c.created_at)}</td></tr>`).join('')+'</table>':'নেই';
- let rows=TAB=='uploads'?DATA.uploads:(DATA.items[TAB]||[]);
- document.getElementById('items').innerHTML=rows.length?'<table><tr><th>শিরোনাম</th><th>বিবরণ</th><th>সময়</th></tr>'+
-  rows.map(r=>TAB=='uploads'
-   ?`<tr><td><a href="/api/file/${r.id}">${esc(r.name)}</a></td><td>${esc(r.mime_type)} · ${r.size_bytes} bytes</td><td>${fmt(r.created_at)}</td></tr>`
-   :`<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.body||'')}</td><td>${esc(r.item_at||fmt(r.created_at))}</td></tr>`).join('')+'</table>'
-  :'<p class="muted">কোনো তথ্য আসেনি — ফোন pair করে permission দিলে এখানে আসবে।</p>';
+ if(TAB=='file'){
+  let ups=DATA.uploads||[];
+  let imgs=ups.filter(r=>(r.mime_type||'').startsWith('image/'));
+  let others=ups.filter(r=>!(r.mime_type||'').startsWith('image/'));
+  let h='';
+  h+='<h4>🖼 ছবি preview ('+imgs.length+')</h4>';
+  h+=imgs.length?'<div class="gallery">'+imgs.map(r=>
+   `<div class="thumb"><a href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm">${esc(r.name)}</div><div class="muted">${kb(r.size_bytes)} · ${fmt(r.created_at)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a></div>`).join('')+'</div>'
+   :'<p class="muted">এখনো ছবি upload হয়নি — ফোনে app Start/Sync করলে সর্বশেষ ছবি এখানে preview সহ আসবে।</p>';
+  h+='<h4>📄 অন্য file ('+others.length+')</h4>';
+  h+=others.length?'<table><tr><th>নাম</th><th>বিবরণ</th><th>সময়</th><th></th></tr>'+
+   others.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a></td></tr>`).join('')+'</table>'
+   :'<p class="muted">অন্য file এখনো আসেনি।</p>';
+  let meta=DATA.items.file||[];
+  if(meta.length){
+   h+='<h4>ফোনের সব file-এর তালিকা ('+meta.length+')</h4><table><tr><th>নাম</th><th>বিবরণ</th><th>সময়</th></tr>'+
+    meta.map(r=>`<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.mime_type||'')} · ${kb(r.size_bytes)}</td><td>${esc(r.item_at||fmt(r.created_at))}</td></tr>`).join('')+'</table>';
+  }
+  document.getElementById('items').innerHTML=h;
+ }else{
+  let rows=DATA.items[TAB]||[];
+  document.getElementById('items').innerHTML=rows.length?'<table><tr><th>শিরোনাম</th><th>বিবরণ</th><th>সময়</th></tr>'+
+   rows.map(r=>`<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.body||'')}</td><td>${esc(r.item_at||fmt(r.created_at))}</td></tr>`).join('')+'</table>'
+   :'<p class="muted">কোনো তথ্য আসেনি — ফোন pair করে permission দিলে এখানে আসবে।</p>';
+ }
 }
-load();setInterval(load,10000);
+load();setInterval(load,10000);pollScreen();setInterval(pollScreen,2000);
 </script></html>"""
 
 def dashboard_data():
@@ -379,11 +472,12 @@ def dashboard_data():
                                 FROM items WHERE kind=? ORDER BY id DESC LIMIT 200""", (kind,)).fetchall()
             items[kind] = [dict(r) for r in rows]
         uploads = [dict(r) for r in c.execute(
-            "SELECT id,name,mime_type,size_bytes,created_at FROM uploads ORDER BY id DESC LIMIT 200")]
+            "SELECT id,name,mime_type,size_bytes,external_id,created_at FROM uploads ORDER BY id DESC LIMIT 200")]
         commands = [dict(r) for r in c.execute(
             "SELECT id,type,status,note,created_at FROM commands ORDER BY id DESC LIMIT 50")]
         return {"device": dev, "items": items, "uploads": uploads,
-                "commands": commands}
+                "commands": commands,
+                "screen": {"has": SCREEN["data"] is not None, "at": SCREEN["at"]}}
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -414,6 +508,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(401, {"error": "Login required."})
         if path == "/api/dashboard":
             return self.send_body(200, dashboard_data())
+        if path == "/api/screen":
+            if SCREEN["data"] is None:
+                return self.send_body(404, {"error": "No frame yet."})
+            return self.send_body(200, SCREEN["data"], SCREEN["mime"],
+                {"Cache-Control": "no-store", "X-Frame-At": str(SCREEN["at"])})
         m = re.match(r"^/api/file/(\d+)$", path)
         if m:
             with LOCK, db() as c:
@@ -422,8 +521,11 @@ class Handler(BaseHTTPRequestHandler):
             p = os.path.join(FILES_DIR, os.path.basename(r["path"]))
             if not os.path.exists(p): return self.send_body(404, {"error": "Not found."})
             with open(p, "rb") as f: raw = f.read()
+            qs = parse_qs(urlparse(self.path).query)
+            disp = "inline" if (qs.get("inline") or [""])[0] == "1" else "attachment"
             return self.send_body(200, raw, r["mime_type"] or "application/octet-stream",
-                {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(r['name'])}"})
+                {"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(r['name'])}",
+                 "Cache-Control": "private, max-age=3600"})
         return self.send_body(404, {"error": "Not found."})
     def do_POST(self):
         path = urlparse(self.path).path
@@ -464,7 +566,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/clear":
                 body = self.read_json(); kind = body.get("kind")
                 with LOCK, db() as c:
-                    if kind == "all": c.execute("DELETE FROM items")
+                    if kind == "all":
+                        c.execute("DELETE FROM items")
+                        for u in c.execute("SELECT path FROM uploads").fetchall():
+                            try: os.remove(os.path.join(FILES_DIR, os.path.basename(u["path"])))
+                            except Exception: pass
+                        c.execute("DELETE FROM uploads")
+                        SCREEN.update({"data": None, "at": 0, "device_id": None})
                     elif kind in KINDS: c.execute("DELETE FROM items WHERE kind=?", (kind,))
                     else: return self.send_body(400, {"error": "Unknown kind."})
                 return self.send_body(200, {"ok": True})
@@ -472,8 +580,12 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK, db() as c:
                     d = c.execute("SELECT id FROM devices ORDER BY id DESC LIMIT 1").fetchone()
                     if d:
+                        for u in c.execute("SELECT path FROM uploads WHERE device_id=?", (d["id"],)).fetchall():
+                            try: os.remove(os.path.join(FILES_DIR, os.path.basename(u["path"])))
+                            except Exception: pass
                         for tbl in ("items", "commands", "uploads"):
                             c.execute(f"DELETE FROM {tbl} WHERE device_id=?", (d["id"],))
+                        SCREEN.update({"data": None, "at": 0, "device_id": None})
                         c.execute("DELETE FROM devices WHERE id=?", (d["id"],))
                 return self.send_body(200, {"ok": True})
             return self.send_body(404, {"error": "Not found."})

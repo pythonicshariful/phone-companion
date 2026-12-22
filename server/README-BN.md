@@ -4,7 +4,10 @@
 ফোনের companion app তথ্য পাঠাবে এই server-এ, আর তুমি browser-এ dashboard খুলে
 battery, notification, SMS, call, contacts, calendar, file/ছবি, location —
 সব দেখতে পারবে। কোনো demo/বানানো তথ্য নেই; ফোন connect না করা পর্যন্ত সব ফাঁকা থাকবে।
-Live screen নেই — app screen capture করে না।
+v1.2: File/ছবি tab-এ ছবির preview grid + Download (সর্বশেষ ৫০ ছবি ও ২০ file
+upload হয়, dedupe সহ), আর dashboard থেকে **📸 Screenshot নাও** চাপলে ফোনে
+অনুমতি (consent) দিয়ে সেই মুহূর্তের একটা screenshot ছবি আসে (live stream নয়;
+প্রতিবার অনুমতি লাগে, সুরক্ষিত FLAG_SECURE screen কালো আসতে পারে)।
 
 শুধু Python 3 লাগবে, কোনো pip install লাগবে না।
 
