@@ -336,8 +336,22 @@ def act_reportscreenframe(args):
         d = auth_device(c, args)
         if not d: return 401, {"error": "Device token mismatch."}
         SCREEN.update({"data": raw, "mime": mime, "at": now(), "device_id": d["id"]})
+        # Screenshot history: also keep every shot as an upload so a new
+        # screenshot never replaces the previous ones. Owner can mark
+        # and delete selected shots from the dashboard gallery.
+        ms = int(time.time() * 1000)
+        ext = f"screenshot-{ms}"
+        while c.execute("SELECT 1 FROM uploads WHERE external_id=?", (ext,)).fetchone():
+            ms += 1; ext = f"screenshot-{ms}"
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        name = f"screenshot-{stamp}.jpg" if mime == "image/jpeg" else f"screenshot-{stamp}.png"
+        stored = f"{now()}-{secrets.token_hex(4)}-{name}"
+        with open(os.path.join(FILES_DIR, stored), "wb") as f: f.write(raw)
+        cur = c.execute("""INSERT INTO uploads(device_id,name,mime_type,path,size_bytes,external_id,created_at)
+                           VALUES(?,?,?,?,?,?,?)""",
+                        (d["id"], name, mime, stored, len(raw), ext, now()))
         touch(c, d["id"])
-        return 200, {"ok": True}
+        return 200, {"ok": True, "id": cur.lastrowid}
 
 def act_downloadtofile(args):
     if not isinstance(args.get("fileId"), int):
@@ -482,11 +496,14 @@ input,select{background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:8
 <div class="card"><h3>🔋 Battery ইতিহাস (24h)</h3><div id="battgraph" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>📍 Location ইতিহাস</h3><div id="lochist" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>📸 Screenshot</h3>
-<p class="muted">বাটন চাপলে ফোনে অনুমতি (consent) চাইবে — ফোনে Allow করলেই সেই মুহূর্তের screenshot ছবি এখানে আসবে। Banking/password জাতীয় সুরক্ষিত screen কালো দেখাতে পারে।</p>
+<p class="muted">বাটন চাপলেই সেই মুহূর্তের screenshot ছবি এখানে আসবে (v1.4-এ accessibility চালু থাকলে ফোনে অনুমতি চাপতে হবে না)। প্রতিটা screenshot ইতিহাসে থেকে যাবে — নতুনটা এলে আগেরটা মুছবে না। যেগুলো মুছতে চাও checkbox-এ mark করে delete করো। Banking/password জাতীয় সুরক্ষিত screen কালো দেখাতে পারে।</p>
 <button onclick="cmd('screenshot')">📸 Screenshot নাও</button>
-<button class="grey" onclick="downloadScreenshot()">⬇ Download</button>
+<button class="grey" onclick="downloadScreenshot()">⬇ সর্বশেষটা Download</button>
+<button class="red" onclick="deleteMarkedShots()">🗑 নির্বাচিত delete করো</button>
 <span class="muted" id="screenage">এখনো screenshot নেওয়া হয়নি</span>
-<div style="margin-top:10px"><img id="screenimg" alt="screenshot"></div></div>
+<div style="margin-top:10px"><img id="screenimg" alt="screenshot"></div>
+<h4>🖼 Screenshot ইতিহাস (<span id="shotcount">0</span>)</h4>
+<div id="shotgallery" class="muted">এখনো কোনো screenshot জমা হয়নি।</div></div>
 <div class="card"><h3>অবস্থান (Location)</h3><div id="loc" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>Permission অবস্থা</h3><div id="perms" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>Command পাঠাও</h3><div id="cmds"></div>
@@ -555,6 +572,25 @@ async function downloadScreenshot(){
   setTimeout(()=>URL.revokeObjectURL(a.href),5000);
  }catch(e){alert('Screenshot নেওয়া যায়নি।');}
 }
+let markedShots=new Set();
+function markShot(id,on){if(on)markedShots.add(id);else markedShots.delete(id);}
+async function deleteMarkedShots(){
+ let ids=[...markedShots];
+ if(!ids.length){alert('আগে মুছতে চাওয়া screenshot-গুলোতে mark (✓) দাও।');return;}
+ if(!confirm(ids.length+'টা screenshot মুছে যাবে। নিশ্চিত?'))return;
+ let r=await fetch('/api/delete-uploads',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
+ if(r.ok){let j=await r.json();markedShots.clear();alert(j.deleted+'টা screenshot delete হয়েছে।');}
+ else alert('Delete করা যায়নি।');
+ load();
+}
+function renderShots(){
+ let shots=(DATA.uploads||[]).filter(r=>(r.name||'').startsWith('screenshot-')||(r.external_id||'').startsWith('screenshot-'));
+ document.getElementById('shotcount').textContent=shots.length;
+ document.getElementById('shotgallery').innerHTML=shots.length?
+  '<div class="gallery">'+shots.map(r=>
+   `<div class="thumb"><label style="display:block;cursor:pointer"><input type="checkbox" ${markedShots.has(r.id)?'checked':''} onchange="markShot(${r.id},this.checked)"> mark করো</label><a href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm">${esc(r.name)}</div><div class="muted">${fmt(r.created_at)} · ${kb(r.size_bytes)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a></div>`).join('')+'</div>'
+  :'এখনো কোনো screenshot জমা হয়নি।';
+}
 function battSvg(bh){
  let w=720,h=140,t0=bh[0].created_at,t1=bh[bh.length-1].created_at||t0+1;
  let pts=bh.map(r=>((r.created_at-t0)/Math.max(1,t1-t0)*w).toFixed(1)+','+(h-r.battery/100*h).toFixed(1)).join(' ');
@@ -590,6 +626,7 @@ function render(){let d=DATA.device;
   `${d.lat}, ${d.lon} (±${d.accuracy??'?'}m, ${fmt(d.loc_at)}) — <a target="_blank" href="https://www.google.com/maps?q=${d.lat},${d.lon}">Map-এ দেখো</a>`:'তথ্য নেই';
  document.getElementById('perms').innerHTML=d?Object.entries(d.permissions||{}).map(([k,v])=>
   `${esc(k)}: <b>${v=='granted'?'✅ দেওয়া আছে':v=='denied'?'❌ দেওয়া নেই':'❔ জানা নেই'}</b>`).join(' &nbsp; ')||'তথ্য নেই':'তথ্য নেই';
+ renderShots();
  document.getElementById('cmdhist').innerHTML=DATA.commands.length?
   '<table>'+DATA.commands.map(c=>`<tr><td>${esc(c.type)}</td><td>${esc(c.status)}</td><td>${esc(c.note||'')}</td><td>${fmt(c.created_at)}</td></tr>`).join('')+'</table>':'নেই';
  if(TAB=='file'){
@@ -760,6 +797,22 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute("INSERT INTO commands(device_id,type,args,created_at,updated_at) VALUES(?,?,?,?,?)",
                               (d["id"], "send_file", json.dumps({"fileId": fid, "name": name}), now(), now()))
                 return self.send_body(200, {"id": fid, "ok": True})
+            if path == "/api/delete-uploads":
+                body = self.read_json()
+                ids = body.get("ids")
+                if not isinstance(ids, list) or not ids or len(ids) > 500 or \
+                        not all(isinstance(i, int) for i in ids):
+                    return self.send_body(400, {"error": "Invalid ids."})
+                deleted = 0
+                with LOCK, db() as c:
+                    for uid in ids:
+                        r = c.execute("SELECT path FROM uploads WHERE id=?", (uid,)).fetchone()
+                        if not r: continue
+                        try: os.remove(os.path.join(FILES_DIR, os.path.basename(r["path"])))
+                        except Exception: pass
+                        c.execute("DELETE FROM uploads WHERE id=?", (uid,))
+                        deleted += 1
+                return self.send_body(200, {"ok": True, "deleted": deleted})
             if path == "/api/clear":
                 body = self.read_json(); kind = body.get("kind")
                 with LOCK, db() as c:
