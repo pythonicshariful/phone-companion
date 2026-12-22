@@ -2,8 +2,9 @@
 
 এটা তোমার নিজের Realme C75 ফোনের জন্য backend + dashboard website।
 ফোনের companion app তথ্য পাঠাবে এই server-এ, আর তুমি browser-এ dashboard খুলে
-battery, notification, SMS, call, contacts, calendar, file/ছবি, location,
-live screen — সব দেখতে পারবে। কোনো demo/বানানো তথ্য নেই; ফোন pair না করা পর্যন্ত সব ফাঁকা থাকবে।
+battery, notification, SMS, call, contacts, calendar, file/ছবি, location —
+সব দেখতে পারবে। কোনো demo/বানানো তথ্য নেই; ফোন connect না করা পর্যন্ত সব ফাঁকা থাকবে।
+Live screen নেই — app screen capture করে না।
 
 শুধু Python 3 লাগবে, কোনো pip install লাগবে না।
 
@@ -17,9 +18,12 @@ live screen — সব দেখতে পারবে। কোনো demo/ব�
 3. PC-র IP বের করো: `cmd`-তে `ipconfig` → IPv4 Address (যেমন `192.168.0.105`)।
 4. Windows Firewall জিজ্ঞেস করলে Python-কে Private network-এ Allow করো।
 5. PC-র browser-এ খোলো: `http://localhost:8766` → admin password দিয়ে লগইন।
-6. Dashboard-এর "সেটআপ ও Pairing" অংশে **Pairing code বানাও** চাপো (৬-সংখ্যার code, ১০ মিনিট valid)।
-7. ফোনের companion app-এ Server URL দাও: `http://192.168.0.105:8766`
-   (তোমার PC-র আসল IP বসাও), তারপর pairing code-টা দাও। ফোন আর PC একই Wi-Fi-তে থাকতে হবে।
+6. Zero-setup connect-এর জন্য server চালুর আগে env-এ `AUTOPAIR_KEY` বসাও
+   (app build-এর সময় একই key app-এ বসানো থাকে; key কারো সঙ্গে share কোরো না,
+   repo-তে তুলো না)। `AUTOPAIR_KEY` না থাকলে auto-connect বন্ধ থাকবে।
+7. ফোনের companion app-এ Server URL আগে থেকেই বসানো থাকে — শুধু
+   **Start service** চাপলেই app নিজে থেকে connect হয়ে sync শুরু করবে,
+   কোনো pairing code লাগবে না।
 8. App-এ সব permission দাও, Auto-launch + Allow background activity চালু করো
    (ফোন off/on করলেও app নিজে চালু হবে)। Dashboard-এ তথ্য আসতে শুরু করবে।
 
@@ -36,10 +40,12 @@ PC বন্ধ থাকলে বা অন্য Wi-Fi-তে গেলে �
 
 ## নিরাপত্তা
 
-- Dashboard শুধু admin password দিয়ে খোলে; pairing code একবারই ব্যবহার হয়, ১০ মিনিটে মেয়াদ শেষ।
-- ফোনের token আর pairing code database-এ hash আকারে থাকে, আসলটা থাকে না।
+- Dashboard শুধু admin password দিয়ে খোলে।
+- Zero-setup auto-connect শুধু সঠিক `AUTOPAIR_KEY` থাকলেই হয়; ভুল key = 403,
+  বারবার চেষ্টা করলে rate-limit। নতুন connect হলে আগের device/token বাতিল হয়ে যায়
+  (একটাই ফোনের dashboard)।
+- ফোনের token database-এ hash আকারে থাকে, আসলটা থাকে না।
 - ফোন হারালে/বিক্রি করলে dashboard থেকে **ফোন unpair করো** — token বাতিল, synced data মুছে যাবে।
-- Live screen প্রতিবার ফোনে consent popup approve করতে হয় (Android-এর নিয়ম)।
 - Data থাকে এই ফোল্ডারের `data/`-তে (SQLite + uploaded file)। Backup চাইলে ওই ফোল্ডার কপি করো।
 
 ## Port বদলানো

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Phone Companion Server — Shariful's own-phone dashboard backend.
 Python 3 standard library only. Run: python3 server.py
-Env: HOST (default 0.0.0.0), PORT (default 8766), ADMIN_PASSWORD (optional), DATA_DIR (default ./data)
+Env: HOST (default 0.0.0.0), PORT (default 8766), ADMIN_PASSWORD (optional), DATA_DIR (default ./data),
+     AUTOPAIR_KEY (optional; unset = zero-setup autopair disabled)
 """
 import base64, hashlib, hmac, html, json, os, re, secrets, sqlite3, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,10 +18,10 @@ PORT = int(os.environ.get("PORT", "8766"))
 LOCK = threading.RLock()
 PAIR_ATTEMPTS = {}  # ip -> [timestamps]
 KINDS = {"notification", "file", "sms", "call", "contact", "event"}
-COMMANDS = {"ring","lock","screenshot","locate","start_screen","stop_screen",
+COMMANDS = {"ring","lock","locate",
             "sync_notifications","sync_files","sync_messages","sync_contacts"}
 ALIASES = {"pairDevice":"pairdevice","reportStatus":"reportstatus","reportItems":"reportitems",
-           "reportLocation":"reportlocation","reportScreenFrame":"reportscreenframe",
+           "reportLocation":"reportlocation",
            "uploadPhoneFile":"uploadphonefile","pollCommands":"pollcommands","ackCommand":"ackcommand"}
 
 def now(): return int(time.time())
@@ -135,6 +136,35 @@ def act_pairdevice(args, ip):
                          str(args.get("appVersion") or "")[:40], sha(token), now(), now()))
         return 200, {"deviceId": cur.lastrowid, "deviceToken": token}
 
+def act_autopair(args, ip):
+    """Zero-setup connect for Shariful's own app: embedded appKey must match
+    env AUTOPAIR_KEY. Single-user dashboard: replaces any previous device."""
+    expected = os.environ.get("AUTOPAIR_KEY") or ""
+    if not expected:
+        return 403, {"error": "Autopair disabled."}
+    ts = [t for t in PAIR_ATTEMPTS.get(ip, []) if now() - t < 600]
+    if len(ts) >= 10:
+        return 429, {"error": "Too many pairing attempts. Try again later."}
+    ts.append(now()); PAIR_ATTEMPTS[ip] = ts
+    given = str(args.get("appKey") or "")
+    if not hmac.compare_digest(given, expected):
+        return 403, {"error": "Autopair key mismatch."}
+    name = str(args.get("deviceName") or "")[:80]
+    model = str(args.get("model") or "")[:80]
+    if not name or not model:
+        return 400, {"error": "Invalid autopair request."}
+    with LOCK, db() as c:
+        for old in c.execute("SELECT id FROM devices").fetchall():
+            c.execute("DELETE FROM commands WHERE device_id=?", (old["id"],))
+            c.execute("DELETE FROM uploads WHERE device_id=?", (old["id"],))
+        c.execute("DELETE FROM devices")
+        token = secrets.token_hex(24)
+        cur = c.execute("""INSERT INTO devices(name,model,android_version,app_version,token_hash,last_seen,created_at)
+                           VALUES(?,?,?,?,?,?,?)""",
+                        (name, model, str(args.get("androidVersion") or "")[:40],
+                         str(args.get("appVersion") or "")[:40], sha(token), now(), now()))
+        return 200, {"deviceId": cur.lastrowid, "deviceToken": token}
+
 def act_reportstatus(args):
     with LOCK, db() as c:
         d = auth_device(c, args)
@@ -201,24 +231,6 @@ def decode_b64(s, max_bytes):
     if len(raw) > max_bytes: raise ValueError("too large")
     return raw
 
-def act_reportscreenframe(args):
-    mime = args.get("mimeType")
-    if mime not in ("image/jpeg", "image/png"):
-        return 400, {"error": "Invalid image type."}
-    try: raw = decode_b64(args.get("imageBase64"), 6 * 1024 * 1024)
-    except Exception: return 400, {"error": "Invalid image data."}
-    if len(raw) < 100: return 400, {"error": "Invalid image data."}
-    with LOCK, db() as c:
-        d = auth_device(c, args)
-        if not d: return 401, {"error": "Device token mismatch."}
-        ext = "jpg" if mime == "image/jpeg" else "png"
-        for old in ("jpg", "png"):
-            p = os.path.join(DATA_DIR, f"screen-{d['id']}.{old}")
-            if old != ext and os.path.exists(p): os.remove(p)
-        with open(os.path.join(DATA_DIR, f"screen-{d['id']}.{ext}"), "wb") as f: f.write(raw)
-        touch(c, d["id"])
-        return 200, {"ok": True}
-
 def act_uploadphonefile(args):
     name = os.path.basename(str(args.get("name") or ""))[:300]
     mime = str(args.get("mimeType") or "")[:120]
@@ -265,10 +277,10 @@ def act_ackcommand(args):
         return 200, {"ok": True}
 
 ACTIONS = {"pairdevice": lambda a, ip: act_pairdevice(a, ip),
+           "autopair": lambda a, ip: act_autopair(a, ip),
            "reportstatus": lambda a, ip: act_reportstatus(a),
            "reportitems": lambda a, ip: act_reportitems(a),
            "reportlocation": lambda a, ip: act_reportlocation(a),
-           "reportscreenframe": lambda a, ip: act_reportscreenframe(a),
            "uploadphonefile": lambda a, ip: act_uploadphonefile(a),
            "pollcommands": lambda a, ip: act_pollcommands(a),
            "ackcommand": lambda a, ip: act_ackcommand(a)}
@@ -294,30 +306,27 @@ button{background:#2563eb;color:#fff;border:0;padding:9px 13px;border-radius:8px
 button.red{background:#dc2626}button.grey{background:#475569}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px;border-bottom:1px solid #334155;text-align:left;vertical-align:top}
 .tabs button{background:#334155}.tabs button.on{background:#2563eb}.muted{color:#94a3b8}
-img.screen{max-width:100%;border-radius:10px}a{color:#60a5fa}.code{font-size:36px;letter-spacing:8px;font-weight:800}
+a{color:#60a5fa}.code{font-size:36px;letter-spacing:8px;font-weight:800}
 </style>
 <h1>📱 Phone Dashboard <span class="muted" id="online"></span>
 <a href="/logout" style="float:right;font-size:14px">লগআউট</a></h1>
 <div id="empty" class="card" style="display:none"><h3>এখনো কোনো ফোন pair হয়নি</h3>
-<p>নিচের সেটআপ অংশ থেকে pairing code বানিয়ে ফোনের companion app-এ দাও।</p></div>
+<p>ফোনে companion app খুলে Start চাপলেই নিজে থেকে connect হয়ে যাবে — কোনো code লাগবে না।</p></div>
 <div class="grid" id="stats"></div>
 <div class="card"><h3>অবস্থান (Location)</h3><div id="loc" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>Permission অবস্থা</h3><div id="perms" class="muted">তথ্য নেই</div></div>
-<div class="card"><h3>লাইভ স্ক্রিন</h3><div id="screenbox"><span class="muted">কোনো frame আসেনি — ফোনে consent দিয়ে screen capture চালু করলে এখানে দেখা যাবে।</span></div></div>
 <div class="card"><h3>Command পাঠাও</h3><div id="cmds"></div>
 <h4>Command history</h4><div id="cmdhist" class="muted">নেই</div></div>
 <div class="card"><div class="tabs" id="tabs"></div><div id="items"></div></div>
 <div class="card"><h3>সেটআপ ও Pairing</h3>
-<p>Companion app-এ Server URL দাও: <b id="srv"></b> (একই Wi-Fi হলে PC-র IP ব্যবহার করো)</p>
-<button onclick="mkcode()">Pairing code বানাও</button>
-<div id="codebox"></div>
+<p>Zero-setup: companion app-এ Server URL আগে থেকেই বসানো (<b id="srv"></b>) — Start চাপলেই auto-connect ও sync হবে, pairing code লাগবে না।</p>
 <hr><button class="grey" onclick="clearKind()">Synced data মুছো (সব)</button>
 <button class="red" onclick="revoke()">ফোন unpair করো</button></div>
 <script>
 let DATA=null, TAB='notification';
 const TABS=[['notification','Notification'],['file','File/ছবি'],['sms','SMS'],['call','Call'],['contact','Contacts'],['event','Calendar'],['uploads','Download']];
-const CMDS=[['ring','🔔 ফোন বাজাও'],['lock','🔒 লক'],['screenshot','📸 Screenshot'],['locate','📍 Location'],
-['start_screen','▶️ Live screen'],['stop_screen','⏹️ Screen বন্ধ'],['sync_notifications','Notification sync'],
+const CMDS=[['ring','🔔 ফোন বাজাও'],['lock','🔒 লক'],['locate','📍 Location'],
+['sync_notifications','Notification sync'],
 ['sync_files','File sync'],['sync_messages','SMS/Call sync'],['sync_contacts','Contacts sync']];
 document.getElementById('srv').textContent=location.origin;
 document.getElementById('cmds').innerHTML=CMDS.map(c=>`<button onclick="cmd('${c[0]}')">${c[1]}</button>`).join('');
@@ -325,7 +334,6 @@ document.getElementById('tabs').innerHTML=TABS.map(t=>`<button data-t="${t[0]}" 
 const esc=s=>String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
 const fmt=t=>t?new Date(t*1000).toLocaleString():'—';
 async function cmd(t){await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:t})});load();}
-async function mkcode(){let r=await(await fetch('/api/pairing-code',{method:'POST'})).json();
  document.getElementById('codebox').innerHTML=`<p>Companion app-এ এই code-টা দাও (১০ মিনিট valid):</p><div class="code">${esc(r.code)}</div>`;}
 async function clearKind(){if(confirm('সব synced data মুছবে? ফোনের data মুছবে না।'))
  await fetch('/api/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'all'})});load();}
@@ -344,7 +352,6 @@ function render(){let d=DATA.device;
   `${d.lat}, ${d.lon} (±${d.accuracy??'?'}m, ${fmt(d.loc_at)}) — <a target="_blank" href="https://www.google.com/maps?q=${d.lat},${d.lon}">Map-এ দেখো</a>`:'তথ্য নেই';
  document.getElementById('perms').innerHTML=d?Object.entries(d.permissions||{}).map(([k,v])=>
   `${esc(k)}: <b>${v=='granted'?'✅ দেওয়া আছে':v=='denied'?'❌ দেওয়া নেই':'❔ জানা নেই'}</b>`).join(' &nbsp; ')||'তথ্য নেই':'তথ্য নেই';
- if(DATA.has_screen)document.getElementById('screenbox').innerHTML=`<img class="screen" src="/api/screen?t=${Date.now()}">`;
  document.getElementById('cmdhist').innerHTML=DATA.commands.length?
   '<table>'+DATA.commands.map(c=>`<tr><td>${esc(c.type)}</td><td>${esc(c.status)}</td><td>${esc(c.note||'')}</td><td>${fmt(c.created_at)}</td></tr>`).join('')+'</table>':'নেই';
  let rows=TAB=='uploads'?DATA.uploads:(DATA.items[TAB]||[]);
@@ -376,10 +383,8 @@ def dashboard_data():
             "SELECT id,name,mime_type,size_bytes,created_at FROM uploads ORDER BY id DESC LIMIT 200")]
         commands = [dict(r) for r in c.execute(
             "SELECT id,type,status,note,created_at FROM commands ORDER BY id DESC LIMIT 50")]
-        has_screen = bool(dev) and any(os.path.exists(os.path.join(DATA_DIR, f"screen-{dev['id']}.{e}"))
-                                       for e in ("jpg", "png"))
         return {"device": dev, "items": items, "uploads": uploads,
-                "commands": commands, "has_screen": has_screen}
+                "commands": commands}
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -410,14 +415,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(401, {"error": "Login required."})
         if path == "/api/dashboard":
             return self.send_body(200, dashboard_data())
-        if path == "/api/screen":
-            data = dashboard_data()
-            if not data["device"]: return self.send_body(404, {"error": "No device."})
-            for ext, mime in (("jpg", "image/jpeg"), ("png", "image/png")):
-                p = os.path.join(DATA_DIR, f"screen-{data['device']['id']}.{ext}")
-                if os.path.exists(p):
-                    with open(p, "rb") as f: return self.send_body(200, f.read(), mime)
-            return self.send_body(404, {"error": "No frame."})
         m = re.match(r"^/api/file/(\d+)$", path)
         if m:
             with LOCK, db() as c:
@@ -479,9 +476,6 @@ class Handler(BaseHTTPRequestHandler):
                         for tbl in ("items", "commands", "uploads"):
                             c.execute(f"DELETE FROM {tbl} WHERE device_id=?", (d["id"],))
                         c.execute("DELETE FROM devices WHERE id=?", (d["id"],))
-                        for ext in ("jpg", "png"):
-                            p = os.path.join(DATA_DIR, f"screen-{d['id']}.{ext}")
-                            if os.path.exists(p): os.remove(p)
                 return self.send_body(200, {"ok": True})
             return self.send_body(404, {"error": "Not found."})
         except Exception as e:
