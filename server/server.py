@@ -629,6 +629,10 @@ async function deleteOneUpload(id){
  else alert('Delete করা যায়নি।');
  load();
 }
+function phoneDelBtn(r){
+ let m=/^media-(\d+)$/.exec(r.external_id||'');
+ return m?`<button class="red" onclick="if(confirm('ফোন থেকে এই file মুছে যাবে। নিশ্চিত?'))cmd('delete_file',{mediaId:${m[1]}})">🗑 ফোন থেকে মুছো</button>`:'';
+}
 let markedShots=new Set();
 function markShot(id,on){if(on)markedShots.add(id);else markedShots.delete(id);}
 async function deleteMarkedShots(){
@@ -702,15 +706,15 @@ function render(){let d=DATA.device;
   let imgs=ups.filter(r=>(r.mime_type||'').startsWith('image/'));
   let others=ups.filter(r=>!(r.mime_type||'').startsWith('image/'));
   let h='';
-  h+='<p class="muted">যেগুলো মুছতে চাও checkbox-এ mark করে delete করো — শুধু website-এর copy মুছবে, ফোনের আসল ছবি/file থেকে যাবে। ফোন থেকে মুছতে নিচের তালিকার "🗑 ফোন থেকে মুছো" button ব্যবহার করো।</p>';
+  h+='<p class="muted">"🗑 Delete" শুধু website-এর copy মুছবে, ফোনের আসল ছবি/file থেকে যাবে। ছবি/file-এর card-এ "🗑 ফোন থেকে মুছো" button থাকলে সেটা ফোনের আসল file-টাই মুছবে (camera/screenshot ছবিতে এই button নেই, কারণ সেগুলোর ফোনে আলাদা original নেই)। একসাথে মুছতে checkbox-এ mark করে "নির্বাচিত delete করো" চাপো।</p>';
   h+='<div class="btn-row"><button class="red" onclick="deleteMarkedFiles()">🗑 নির্বাচিত delete করো</button></div>';
   h+='<h4>🖼 ছবি preview ('+imgs.length+')</h4>';
   h+=imgs.length?'<div class="gallery">'+imgs.map(r=>
-   `<div class="thumb"><label><input type="checkbox" ${markedFiles.has(r.id)?'checked':''} onchange="markFile(${r.id},this.checked)"> mark করো</label><a class="imglink" href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm" title="${esc(r.name)}">${esc(r.name)}</div><div class="meta">${kb(r.size_bytes)} · ${fmt(r.created_at)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a><button class="red" onclick="deleteOneUpload(${r.id})">🗑 Delete</button></div>`).join('')+'</div>'
+   `<div class="thumb"><label><input type="checkbox" ${markedFiles.has(r.id)?'checked':''} onchange="markFile(${r.id},this.checked)"> mark করো</label><a class="imglink" href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm" title="${esc(r.name)}">${esc(r.name)}</div><div class="meta">${kb(r.size_bytes)} · ${fmt(r.created_at)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a><button class="red" onclick="deleteOneUpload(${r.id})">🗑 Delete</button>${phoneDelBtn(r)}</div>`).join('')+'</div>'
    :'<p class="muted">এখনো ছবি upload হয়নি — ফোনে app Start/Sync করলে সর্বশেষ ছবি এখানে preview সহ আসবে।</p>';
   h+='<h4>📄 অন্য file ('+others.length+')</h4>';
   h+=others.length?'<div class="table-wrap"><table><tr><th>mark</th><th>নাম</th><th>বিবরণ</th><th>সময়</th><th></th></tr>'+
-   others.map(r=>`<tr><td><input type="checkbox" ${markedFiles.has(r.id)?'checked':''} onchange="markFile(${r.id},this.checked)"></td><td>${esc(r.name)}${(r.mime_type||'').startsWith('audio/')?'<br><audio controls src="/api/file/'+r.id+'?inline=1"></audio>':''}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a> <button class="red" onclick="deleteOneUpload(${r.id})">🗑 Delete</button></td></tr>`).join('')+'</table></div>'
+   others.map(r=>`<tr><td><input type="checkbox" ${markedFiles.has(r.id)?'checked':''} onchange="markFile(${r.id},this.checked)"></td><td>${esc(r.name)}${(r.mime_type||'').startsWith('audio/')?'<br><audio controls src="/api/file/'+r.id+'?inline=1"></audio>':''}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a> <button class="red" onclick="deleteOneUpload(${r.id})">🗑 Delete</button> ${phoneDelBtn(r)}</td></tr>`).join('')+'</table></div>'
    :'<p class="muted">অন্য file এখনো আসেনি।</p>';
   let meta=DATA.items.file||[];
   if(meta.length){
