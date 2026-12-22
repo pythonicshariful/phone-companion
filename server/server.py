@@ -422,97 +422,147 @@ button{background:#2563eb;color:#fff;border:0;font-weight:600}.err{color:#f87171
 DASH_HTML = r"""<!doctype html><html lang="bn"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Phone Dashboard</title>
-<style>body{font-family:system-ui;background:#0f172a;color:#e2e8f0;margin:0;padding:16px}
-h1{font-size:20px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.card{background:#1e293b;border-radius:12px;padding:14px;margin:10px 0}.big{font-size:24px;font-weight:700}
-button{background:#2563eb;color:#fff;border:0;padding:9px 13px;border-radius:8px;margin:3px;cursor:pointer}
-button.red{background:#dc2626}button.grey{background:#475569}
-table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px;border-bottom:1px solid #334155;text-align:left;vertical-align:top}
-.tabs button{background:#334155}.tabs button.on{background:#2563eb}.muted{color:#94a3b8}
-a{color:#60a5fa}.code{font-size:36px;letter-spacing:8px;font-weight:800}
-.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
-.thumb{background:#0f172a;border-radius:10px;padding:8px;overflow:hidden}
-.thumb img{width:100%;height:140px;object-fit:cover;border-radius:8px;display:block;background:#334155}
-.thumb .nm{font-size:13px;word-break:break-all;margin:6px 0 2px}
-#screenimg{max-width:100%;max-height:70vh;border-radius:10px;background:#0f172a;display:none}
-input,select{background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:8px;border-radius:8px;margin:3px;max-width:100%}
-#callalert{display:none;background:#7f1d1d;border-radius:12px;padding:14px;margin:10px 0;font-size:18px}
-.dl{display:inline-block;background:#2563eb;color:#fff;padding:7px 12px;border-radius:8px;text-decoration:none;margin-top:6px}
+<style>
+*{box-sizing:border-box}
+:root{--bg:#0b1220;--panel:#16213a;--panel2:#1c2a4a;--line:#2a3a5f;--text:#e8eefb;--muted:#9fb0cf;--accent:#3b82f6;--accent2:#2563eb;--red:#dc2626;--grey:#475569;--radius:16px}
+html{scroll-behavior:smooth}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#1d3a6e 0,transparent 60%),var(--bg);color:var(--text);margin:0;line-height:1.5;font-size:15px}
+header.top{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 20px;background:rgba(11,18,32,.88);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+header.top h1{font-size:19px;margin:0;letter-spacing:.2px}
+#online{font-size:13px;color:#4ade80;font-weight:600}
+header.top .spacer{flex:1}
+.logout{color:var(--muted);text-decoration:none;font-size:14px;padding:8px 14px;border:1px solid var(--line);border-radius:999px}
+.logout:hover{color:#fff;border-color:var(--accent)}
+main{max-width:1180px;margin:0 auto;padding:18px 16px 48px;display:flex;flex-direction:column;gap:16px}
+h3{margin:0 0 12px;font-size:17px}h4{margin:18px 0 10px;font-size:15px}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:18px;box-shadow:0 8px 24px rgba(0,0,0,.28);min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+.stat{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:14px;padding:14px;min-width:0;overflow:hidden}
+.stat .lbl{color:var(--muted);font-size:12.5px;margin-bottom:4px}
+.stat .big{font-size:19px;font-weight:700;overflow-wrap:anywhere;word-break:break-word}
+.muted{color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
+button{background:var(--accent2);color:#fff;border:0;padding:10px 15px;border-radius:10px;cursor:pointer;font-size:14px;font-weight:600;line-height:1.3;transition:filter .15s,transform .05s}
+button:hover{filter:brightness(1.15)}button:active{transform:scale(.98)}
+button.red{background:var(--red)}button.grey{background:var(--grey)}
+.btn-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ctl-group{padding:12px 0;border-bottom:1px dashed var(--line)}
+.ctl-group:last-child{border-bottom:0;padding-bottom:0}
+.ctl-group:first-of-type{padding-top:0}
+.ctl-label{font-size:12.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px}
+.form-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+input,select{background:#0b1220;color:var(--text);border:1px solid var(--line);padding:10px 12px;border-radius:10px;font-size:14px;min-width:0;flex:1 1 160px}
+input[type=number]{flex:0 1 120px}input[type=file]{flex:1 1 220px}
+input:focus{outline:2px solid var(--accent);border-color:transparent}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.tabs button{background:#22335c;color:var(--muted)}
+.tabs button.on{background:var(--accent2);color:#fff}
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line);border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:14px;min-width:520px}
+td,th{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere;word-break:break-word;max-width:340px}
+th{color:var(--muted);font-size:12.5px;text-transform:uppercase;letter-spacing:.05em;background:rgba(255,255,255,.03)}
+tr:last-child td{border-bottom:0}
+a{color:#7db4ff}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px}
+.thumb{background:#0b1220;border:1px solid var(--line);border-radius:14px;padding:10px;min-width:0;display:flex;flex-direction:column;gap:6px}
+.thumb a.imglink{display:block;border-radius:10px;overflow:hidden;background:#22335c}
+.thumb img{width:100%;aspect-ratio:4/3;object-fit:cover;display:block}
+.thumb .nm{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb .meta{font-size:12.5px;color:var(--muted)}
+.thumb label{display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer;color:var(--muted)}
+.thumb input[type=checkbox]{flex:0 0 auto;width:18px;height:18px;accent-color:var(--accent)}
+.dl{display:inline-flex;align-items:center;gap:6px;background:var(--accent2);color:#fff;padding:8px 13px;border-radius:9px;text-decoration:none;font-size:13.5px;font-weight:600;margin-top:auto;align-self:flex-start}
+#screenimg{max-width:min(100%,520px);max-height:70vh;width:auto;height:auto;border-radius:14px;background:#0b1220;display:none;border:1px solid var(--line)}
+#callalert{display:none;background:linear-gradient(180deg,#991b1b,#7f1d1d);border:1px solid #ef4444;border-radius:var(--radius);padding:16px;font-size:17px;font-weight:700}
+#callalert .btn-row{margin-top:10px}
+.perms{display:flex;flex-wrap:wrap;gap:8px}
+.chip{background:#0b1220;border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;overflow-wrap:anywhere}
+audio{width:100%;max-width:300px;margin-top:8px;display:block}
+hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+@media(max-width:560px){
+ main{padding:12px 10px 40px;gap:12px}.card{padding:14px}
+ .grid{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+ .gallery{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
+ header.top{padding:10px 12px}header.top h1{font-size:17px}
+ button{padding:10px 12px}table{min-width:460px}
+ input{flex:1 1 130px}
+}
 </style>
-<h1>📱 Phone Dashboard <span class="muted" id="online"></span>
-<a href="/logout" style="float:right;font-size:14px">লগআউট</a></h1>
+<header class="top"><h1>📱 Phone Dashboard</h1><span id="online"></span><span class="spacer"></span>
+<a class="logout" href="/logout">লগআউট</a></header>
+<main>
 <div id="empty" class="card" style="display:none"><h3>এখনো কোনো ফোন pair হয়নি</h3>
 <p>ফোনে companion app খুলে Start চাপলেই নিজে থেকে connect হয়ে যাবে — কোনো code লাগবে না।</p></div>
 <div class="grid" id="stats"></div>
 <div id="callalert"></div>
 <div class="card"><h3>🎛 Control</h3>
-<div>
+<div class="ctl-group"><div class="ctl-label">🔊 শব্দ ও রিং</div><div class="btn-row form-row">
 <button onclick="cmd('volume_down')">🔉 Volume −</button>
 <button onclick="cmd('volume_up')">🔊 Volume +</button>
-<input id="vol" type="number" min="0" max="100" placeholder="Volume %" style="width:90px">
+<input id="vol" type="number" min="0" max="100" placeholder="Volume %">
 <button onclick="cmd('volume_set',{percent:+val('vol')})">Volume set</button>
 <button onclick="cmd('ringer_mode',{mode:'silent'})">🔇 Silent</button>
 <button onclick="cmd('ringer_mode',{mode:'vibrate'})">📳 Vibrate mode</button>
 <button onclick="cmd('ringer_mode',{mode:'normal'})">🔔 Normal</button>
-</div><div>
+</div></div><div class="ctl-group"><div class="ctl-label">🔦 Torch / Vibrate / Alarm</div><div class="btn-row form-row">
 <button onclick="cmd('torch',{on:true})">🔦 Torch ON</button>
 <button onclick="cmd('torch',{on:false})">Torch OFF</button>
 <button onclick="cmd('vibrate')">📳 Vibrate</button>
 <button onclick="cmd('alarm_play')">⏰ Alarm বাজাও</button>
 <button onclick="cmd('alarm_stop')">Alarm থামাও</button>
 <button onclick="cmd('reject_call')" class="red">📞 Call reject</button>
-</div><div>
-<input id="bright" type="number" min="0" max="100" placeholder="Brightness %" style="width:110px">
+</div></div><div class="ctl-group"><div class="ctl-label">🔆 Brightness ও সংযোগ</div><div class="btn-row form-row">
+<input id="bright" type="number" min="0" max="100" placeholder="Brightness %">
 <button onclick="cmd('brightness',{percent:+val('bright')})">🔆 Brightness set</button>
 <button onclick="cmd('wifi')">📶 Wi-Fi panel</button>
 <button onclick="cmd('bluetooth')">Bluetooth settings</button>
 <button onclick="cmd('airplane')">✈️ Airplane settings</button>
 <span class="muted">Android সরাসরি Wi-Fi/Bluetooth/airplane toggle আটকায় — ফোনে panel/settings খুলবে।</span>
-</div><div>
-<input id="smsnum" placeholder="SMS নম্বর" style="width:150px">
-<input id="smstext" placeholder="SMS লেখা" style="width:260px">
+</div></div><div class="ctl-group"><div class="ctl-label">💬 SMS</div><div class="btn-row form-row">
+<input id="smsnum" placeholder="SMS নম্বর">
+<input id="smstext" placeholder="SMS লেখা">
 <button onclick="cmd('send_sms',{number:val('smsnum'),text:val('smstext')})">💬 SMS পাঠাও</button>
-</div><div>
-<input id="callnum" placeholder="Call নম্বর" style="width:150px">
+</div></div><div class="ctl-group"><div class="ctl-label">📞 Call ও Message</div><div class="btn-row form-row">
+<input id="callnum" placeholder="Call নম্বর">
 <button onclick="cmd('make_call',{number:val('callnum')})">📞 Call করো</button>
-<input id="notiftitle" placeholder="Notification শিরোনাম" style="width:180px">
-<input id="notiftext" placeholder="Message" style="width:220px">
+<input id="notiftitle" placeholder="Notification শিরোনাম">
+<input id="notiftext" placeholder="Message">
 <button onclick="cmd('push_notification',{title:val('notiftitle'),text:val('notiftext')})">🔔 ফোনে message পাঠাও</button>
-</div><div>
-<input id="pkg" placeholder="App package (com.whatsapp)" style="width:230px">
+</div></div><div class="ctl-group"><div class="ctl-label">📲 App ও Link</div><div class="btn-row form-row">
+<input id="pkg" placeholder="App package (com.whatsapp)">
 <button onclick="cmd('open_app',{package:val('pkg')})">📲 App খোলো</button>
-<input id="url" placeholder="https://…" style="width:230px">
+<input id="url" placeholder="https://…">
 <button onclick="cmd('open_url',{url:val('url')})">🌐 Link খোলো</button>
-</div><div>
+</div></div><div class="ctl-group"><div class="ctl-label">📷 Camera ও Mic</div><div class="btn-row form-row">
 <button onclick="cmd('camera_photo',{facing:'back'})">📷 পেছনের camera ছবি</button>
 <button onclick="cmd('camera_photo',{facing:'front'})">🤳 সামনের camera ছবি</button>
 <button onclick="cmd('mic_record',{seconds:10})">🎤 10s record</button>
 <span class="muted">Camera/mic চললে ফোনে notification দেখা যাবে। ছবি/record File tab-এ আসবে।</span>
-</div><div>
+</div></div><div class="ctl-group"><div class="ctl-label">📤 File পাঠাও</div><div class="btn-row form-row">
 <input type="file" id="tofile">
 <button onclick="sendFileToPhone()">📤 File ফোনে পাঠাও (Downloads)</button>
 <span class="muted" id="tofilestat"></span>
-</div></div>
+</div></div></div>
 <div class="card"><h3>🔋 Battery ইতিহাস (24h)</h3><div id="battgraph" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>📍 Location ইতিহাস</h3><div id="lochist" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>📸 Screenshot</h3>
 <p class="muted">বাটন চাপলেই সেই মুহূর্তের screenshot ছবি এখানে আসবে (v1.4-এ accessibility চালু থাকলে ফোনে অনুমতি চাপতে হবে না)। প্রতিটা screenshot ইতিহাসে থেকে যাবে — নতুনটা এলে আগেরটা মুছবে না। যেগুলো মুছতে চাও checkbox-এ mark করে delete করো। Banking/password জাতীয় সুরক্ষিত screen কালো দেখাতে পারে।</p>
-<button onclick="cmd('screenshot')">📸 Screenshot নাও</button>
+<div class="btn-row"><button onclick="cmd('screenshot')">📸 Screenshot নাও</button>
 <button class="grey" onclick="downloadScreenshot()">⬇ সর্বশেষটা Download</button>
-<button class="red" onclick="deleteMarkedShots()">🗑 নির্বাচিত delete করো</button>
-<span class="muted" id="screenage">এখনো screenshot নেওয়া হয়নি</span>
+<button class="red" onclick="deleteMarkedShots()">🗑 নির্বাচিত delete করো</button></div>
+<p class="muted" id="screenage">এখনো screenshot নেওয়া হয়নি</p>
 <div style="margin-top:10px"><img id="screenimg" alt="screenshot"></div>
 <h4>🖼 Screenshot ইতিহাস (<span id="shotcount">0</span>)</h4>
 <div id="shotgallery" class="muted">এখনো কোনো screenshot জমা হয়নি।</div></div>
 <div class="card"><h3>অবস্থান (Location)</h3><div id="loc" class="muted">তথ্য নেই</div></div>
 <div class="card"><h3>Permission অবস্থা</h3><div id="perms" class="muted">তথ্য নেই</div></div>
-<div class="card"><h3>Command পাঠাও</h3><div id="cmds"></div>
+<div class="card"><h3>Command পাঠাও</h3><div id="cmds" class="btn-row"></div>
 <h4>Command history</h4><div id="cmdhist" class="muted">নেই</div></div>
 <div class="card"><div class="tabs" id="tabs"></div><div id="items"></div></div>
 <div class="card"><h3>সেটআপ ও Pairing</h3>
 <p>Zero-setup: companion app-এ Server URL আগে থেকেই বসানো (<b id="srv"></b>) — Start চাপলেই auto-connect ও sync হবে, pairing code লাগবে না।</p>
-<hr><button class="grey" onclick="clearKind()">Synced data মুছো (সব)</button>
-<button class="red" onclick="revoke()">ফোন unpair করো</button></div>
+<hr><div class="btn-row"><button class="grey" onclick="clearKind()">Synced data মুছো (সব)</button>
+<button class="red" onclick="revoke()">ফোন unpair করো</button></div></div>
+</main>
 <script>
 let DATA=null, TAB='notification';
 const TABS=[['notification','Notification'],['file','File/ছবি'],['sms','SMS'],['call','Call'],['contact','Contacts'],['event','Calendar'],['usage','App ব্যবহার']];
@@ -588,7 +638,7 @@ function renderShots(){
  document.getElementById('shotcount').textContent=shots.length;
  document.getElementById('shotgallery').innerHTML=shots.length?
   '<div class="gallery">'+shots.map(r=>
-   `<div class="thumb"><label style="display:block;cursor:pointer"><input type="checkbox" ${markedShots.has(r.id)?'checked':''} onchange="markShot(${r.id},this.checked)"> mark করো</label><a href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm">${esc(r.name)}</div><div class="muted">${fmt(r.created_at)} · ${kb(r.size_bytes)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a></div>`).join('')+'</div>'
+   `<div class="thumb"><label><input type="checkbox" ${markedShots.has(r.id)?'checked':''} onchange="markShot(${r.id},this.checked)"> mark করো</label><a class="imglink" href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm" title="${esc(r.name)}">${esc(r.name)}</div><div class="meta">${fmt(r.created_at)} · ${kb(r.size_bytes)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a></div>`).join('')+'</div>'
   :'এখনো কোনো screenshot জমা হয়নি।';
 }
 function battSvg(bh){
@@ -614,21 +664,21 @@ function render(){let d=DATA.device;
  let ca=document.getElementById('callalert');
  if(d&&d.call_state=='ringing'){ca.style.display='block';
   ca.innerHTML='📞 Incoming call'+(d.call_number?' — '+esc(d.call_number):'')+
-   ' <button class="red" onclick="cmd(\'reject_call\')">Reject</button>';}
+   '<div class="btn-row"><button class="red" onclick="cmd(\'reject_call\')">Reject</button></div>';}
  else ca.style.display='none';
  let bh=DATA.batteryHistory||[];
  document.getElementById('battgraph').innerHTML=bh.length>1?battSvg(bh):'তথ্য জমছে — কিছুক্ষণ পর graph আসবে।';
  let lh=DATA.locationHistory||[];
- document.getElementById('lochist').innerHTML=lh.length?'<table><tr><th>সময়</th><th>জায়গা</th><th></th></tr>'+
-  lh.slice(0,30).map(r=>`<tr><td>${fmt(r.created_at)}</td><td>${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</td><td><a target="_blank" href="https://www.google.com/maps?q=${r.lat},${r.lon}">Map</a></td></tr>`).join('')+'</table>':'তথ্য নেই';
- document.getElementById('stats').innerHTML=st.map(s=>`<div class="card"><div class="muted">${s[0]}</div><div class="big">${s[1]}</div></div>`).join('');
+ document.getElementById('lochist').innerHTML=lh.length?'<div class="table-wrap"><table><tr><th>সময়</th><th>জায়গা</th><th></th></tr>'+
+  lh.slice(0,30).map(r=>`<tr><td>${fmt(r.created_at)}</td><td>${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</td><td><a target="_blank" href="https://www.google.com/maps?q=${r.lat},${r.lon}">Map</a></td></tr>`).join('')+'</table></div>':'তথ্য নেই';
+ document.getElementById('stats').innerHTML=st.map(s=>`<div class="stat"><div class="lbl">${s[0]}</div><div class="big">${s[1]}</div></div>`).join('');
  document.getElementById('loc').innerHTML=d&&d.lat!=null?
   `${d.lat}, ${d.lon} (±${d.accuracy??'?'}m, ${fmt(d.loc_at)}) — <a target="_blank" href="https://www.google.com/maps?q=${d.lat},${d.lon}">Map-এ দেখো</a>`:'তথ্য নেই';
- document.getElementById('perms').innerHTML=d?Object.entries(d.permissions||{}).map(([k,v])=>
-  `${esc(k)}: <b>${v=='granted'?'✅ দেওয়া আছে':v=='denied'?'❌ দেওয়া নেই':'❔ জানা নেই'}</b>`).join(' &nbsp; ')||'তথ্য নেই':'তথ্য নেই';
+ document.getElementById('perms').innerHTML=d?'<div class="perms">'+Object.entries(d.permissions||{}).map(([k,v])=>
+  `<span class="chip">${esc(k)}: <b>${v=='granted'?'✅ দেওয়া আছে':v=='denied'?'❌ দেওয়া নেই':'❔ জানা নেই'}</b></span>`).join('')+'</div>'||'তথ্য নেই':'তথ্য নেই';
  renderShots();
  document.getElementById('cmdhist').innerHTML=DATA.commands.length?
-  '<table>'+DATA.commands.map(c=>`<tr><td>${esc(c.type)}</td><td>${esc(c.status)}</td><td>${esc(c.note||'')}</td><td>${fmt(c.created_at)}</td></tr>`).join('')+'</table>':'নেই';
+  '<div class="table-wrap"><table>'+DATA.commands.map(c=>`<tr><td>${esc(c.type)}</td><td>${esc(c.status)}</td><td>${esc(c.note||'')}</td><td>${fmt(c.created_at)}</td></tr>`).join('')+'</table></div>':'নেই';
  if(TAB=='file'){
   let ups=DATA.uploads||[];
   let imgs=ups.filter(r=>(r.mime_type||'').startsWith('image/'));
@@ -636,23 +686,23 @@ function render(){let d=DATA.device;
   let h='';
   h+='<h4>🖼 ছবি preview ('+imgs.length+')</h4>';
   h+=imgs.length?'<div class="gallery">'+imgs.map(r=>
-   `<div class="thumb"><a href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm">${esc(r.name)}</div><div class="muted">${kb(r.size_bytes)} · ${fmt(r.created_at)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a></div>`).join('')+'</div>'
+   `<div class="thumb"><a class="imglink" href="/api/file/${r.id}?inline=1" target="_blank"><img loading="lazy" src="/api/file/${r.id}?inline=1" alt="${esc(r.name)}"></a><div class="nm" title="${esc(r.name)}">${esc(r.name)}</div><div class="meta">${kb(r.size_bytes)} · ${fmt(r.created_at)}</div><a class="dl" href="/api/file/${r.id}">⬇ Download</a></div>`).join('')+'</div>'
    :'<p class="muted">এখনো ছবি upload হয়নি — ফোনে app Start/Sync করলে সর্বশেষ ছবি এখানে preview সহ আসবে।</p>';
   h+='<h4>📄 অন্য file ('+others.length+')</h4>';
-  h+=others.length?'<table><tr><th>নাম</th><th>বিবরণ</th><th>সময়</th><th></th></tr>'+
-   others.map(r=>`<tr><td>${esc(r.name)}${(r.mime_type||'').startsWith('audio/')?'<br><audio controls src="/api/file/'+r.id+'?inline=1"></audio>':''}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a></td></tr>`).join('')+'</table>'
+  h+=others.length?'<div class="table-wrap"><table><tr><th>নাম</th><th>বিবরণ</th><th>সময়</th><th></th></tr>'+
+   others.map(r=>`<tr><td>${esc(r.name)}${(r.mime_type||'').startsWith('audio/')?'<br><audio controls src="/api/file/'+r.id+'?inline=1"></audio>':''}</td><td>${esc(r.mime_type)} · ${kb(r.size_bytes)}</td><td>${fmt(r.created_at)}</td><td><a class="dl" href="/api/file/${r.id}">⬇ Download</a></td></tr>`).join('')+'</table></div>'
    :'<p class="muted">অন্য file এখনো আসেনি।</p>';
   let meta=DATA.items.file||[];
   if(meta.length){
    h+='<h4>ফোনের সব file-এর তালিকা ('+meta.length+')</h4><table><tr><th>নাম</th><th>বিবরণ</th><th>সময়</th></tr>'+
     meta.map(r=>{let mid=(r.external_id||'').replace('media-','');
-     return `<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.mime_type||'')} · ${kb(r.size_bytes)}</td><td>${esc(r.item_at||fmt(r.created_at))}</td><td>${/^\d+$/.test(mid)?'<button class="red" onclick="if(confirm(\'ফোন থেকে file মুছবে?\'))cmd(\'delete_file\',{mediaId:'+mid+'})">🗑 ফোন থেকে মুছো</button>':''}</td></tr>`;}).join('')+'</table>';
+     return `<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.mime_type||'')} · ${kb(r.size_bytes)}</td><td>${esc(r.item_at||fmt(r.created_at))}</td><td>${/^\d+$/.test(mid)?'<button class="red" onclick="if(confirm(\'ফোন থেকে file মুছবে?\'))cmd(\'delete_file\',{mediaId:'+mid+'})">🗑 ফোন থেকে মুছো</button>':''}</td></tr>`;}).join('')+'</table></div>';
   }
   document.getElementById('items').innerHTML=h;
  }else{
   let rows=DATA.items[TAB]||[];
-  document.getElementById('items').innerHTML=rows.length?'<table><tr><th>শিরোনাম</th><th>বিবরণ</th><th>সময়</th></tr>'+
-   rows.map(r=>`<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.body||'')}</td><td>${esc(r.item_at||fmt(r.created_at))}</td></tr>`).join('')+'</table>'
+  document.getElementById('items').innerHTML=rows.length?'<div class="table-wrap"><table><tr><th>শিরোনাম</th><th>বিবরণ</th><th>সময়</th></tr>'+
+   rows.map(r=>`<tr><td>${esc(r.title)}<div class="muted">${esc(r.subtitle||'')}</div></td><td>${esc(r.body||'')}</td><td>${esc(r.item_at||fmt(r.created_at))}</td></tr>`).join('')+'</table></div>'
    :'<p class="muted">কোনো তথ্য আসেনি — ফোন pair করে permission দিলে এখানে আসবে।</p>';
  }
 }
