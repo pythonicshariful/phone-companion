@@ -334,7 +334,6 @@ document.getElementById('tabs').innerHTML=TABS.map(t=>`<button data-t="${t[0]}" 
 const esc=s=>String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
 const fmt=t=>t?new Date(t*1000).toLocaleString():'—';
 async function cmd(t){await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:t})});load();}
- document.getElementById('codebox').innerHTML=`<p>Companion app-এ এই code-টা দাও (১০ মিনিট valid):</p><div class="code">${esc(r.code)}</div>`;}
 async function clearKind(){if(confirm('সব synced data মুছবে? ফোনের data মুছবে না।'))
  await fetch('/api/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'all'})});load();}
 async function revoke(){if(confirm('ফোন unpair হবে, token বাতিল হবে। নিশ্চিত?'))
