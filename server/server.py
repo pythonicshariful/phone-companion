@@ -440,7 +440,7 @@ LOGIN_HTML = """<!doctype html><html lang="bn"><meta charset="utf-8">
 button{background:#2563eb;color:#fff;border:0;font-weight:600}.err{color:#f87171}</style>
 <div class="card"><h2>📱 Phone Dashboard</h2><p>Admin password দিয়ে লগইন করো</p>
 <form method="post" action="/login"><input type="password" name="password" placeholder="Password" required autofocus>
-<button>লগইন</button></form><p class="err">__ERR__</p><p style="text-align:center"><a href="https://drive.google.com/file/d/1aerVzYvDQxUG_MbbJuLrz5G1mwOA8oGV/view?usp=drivesdk" target="_blank" rel="noopener" style="color:#7db4ff;font-weight:600;text-decoration:none">📥 APK download করো (v1.6)</a></p></div></html>"""
+<button>লগইন</button></form><p class="err">__ERR__</p><p style="text-align:center"><a href="https://drive.google.com/file/d/1aerVzYvDQxUG_MbbJuLrz5G1mwOA8oGV/view?usp=drivesdk" target="_blank" rel="noopener" style="color:#7db4ff;font-weight:600;text-decoration:none">📥 APK download করো (v1.7)</a></p></div></html>"""
 
 DASH_HTML = r"""<!doctype html><html lang="bn"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -517,7 +517,7 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 }
 </style>
 <header class="top"><h1>📱 Phone Dashboard</h1><span id="online"></span><span class="spacer"></span>
-<a class="logout" href="https://drive.google.com/file/d/1aerVzYvDQxUG_MbbJuLrz5G1mwOA8oGV/view?usp=drivesdk" target="_blank" rel="noopener">📥 APK download করো (v1.6)</a><a class="logout" href="/logout">লগআউট</a></header>
+<a class="logout" href="https://drive.google.com/file/d/1aerVzYvDQxUG_MbbJuLrz5G1mwOA8oGV/view?usp=drivesdk" target="_blank" rel="noopener">📥 APK download করো (v1.7)</a><a class="logout" href="/logout">লগআউট</a></header>
 <main>
 <div id="empty" class="card" style="display:none"><h3>এখনো কোনো ফোন pair হয়নি</h3>
 <p>ফোনে companion app খুলে Start চাপলেই নিজে থেকে connect হয়ে যাবে — কোনো code লাগবে না।</p></div>
